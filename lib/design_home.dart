@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flauncher/flauncher_channel.dart';
 import 'package:flauncher/models/app.dart';
@@ -42,6 +43,37 @@ const List<String> _kWallpapers = [
   'assets/wallpapers/wallpaper_23.webp',
   'assets/wallpapers/wallpaper_24.webp',
 ];
+
+final Map<String, Future<Uint8List?>> _kIconCache = <String, Future<Uint8List?>>{};
+
+Future<Uint8List?> loadAppIcon(BuildContext context, String packageName) {
+  return _kIconCache.putIfAbsent(
+    packageName,
+    () => Provider.of<AppsService>(context, listen: false)
+        .getAppIcon(packageName)
+        .then<Uint8List?>((bytes) => bytes, onError: (_, __) => null),
+  );
+}
+
+class _Entrance extends StatelessWidget {
+  const _Entrance({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 650),
+      curve: Curves.easeOutCubic,
+      builder: (context, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(offset: Offset(0, 16 * (1 - value)), child: child),
+      ),
+      child: child,
+    );
+  }
+}
 
 class _DockApp {
   const _DockApp(this.packageName, this.label, this.icon, this.color);
@@ -93,8 +125,12 @@ class _DesignHomeState extends State<DesignHome> {
     super.initState();
     _lastActivity = DateTime.now();
     _weatherTimer = Timer.periodic(const Duration(minutes: 25), (_) => _loadWeather());
-    _idleTimer = Timer.periodic(const Duration(seconds: 3), (_) => _checkIdle());
+    _idleTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      _checkIdle();
+      _ensureFocus();
+    });
     _loadWeather();
+    _loadCachedWeather();
     HardwareKeyboard.instance.addHandler(_onKey);
     WidgetsBinding.instance.addPostFrameCallback((_) => _focusDock());
   }
@@ -139,7 +175,16 @@ class _DesignHomeState extends State<DesignHome> {
   /// Directional keys are handled in the focus tree so the dock navigation wins.
   KeyEventResult _rootKeyHandler(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
-    if (event.logicalKey != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowRight) {
+      // «Вправо» closes the side panel and always returns focus to the dock.
+      if (_mode == _Mode.panel) {
+        _closeAll();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (key != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
     if (_mode == _Mode.clean) {
       _openPanel();
       return KeyEventResult.handled;
@@ -149,6 +194,21 @@ class _DesignHomeState extends State<DesignHome> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Keeps the focus on a visible element at all times.
+  void _ensureFocus() {
+    if (!mounted || _idle) return;
+    final primary = FocusManager.instance.primaryFocus;
+    if (_mode == _Mode.clean) {
+      if (primary == null || (!_dockNodes.any((node) => node.hasFocus) && !_weatherNode.hasFocus)) {
+        _dockNodes[0].requestFocus();
+      }
+    } else if (_mode == _Mode.panel) {
+      if (primary == null) _panelHomeNode.requestFocus();
+    } else if (_mode == _Mode.menu) {
+      if (primary == null) _menuFirstNode.requestFocus();
+    }
   }
 
   void _focusDock() {
@@ -217,10 +277,33 @@ class _DesignHomeState extends State<DesignHome> {
       _weatherLoading = false;
       if (updated != null) _weather = updated;
     });
+    if (updated != null) _saveWeatherCache(updated);
     if (updated == null) {
       _weatherRetryTimer?.cancel();
       _weatherRetryTimer = Timer(const Duration(seconds: 45), _loadWeather);
     }
+  }
+
+  Future<void> _loadCachedWeather() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('weather_cache_v1');
+      if (raw == null || _weather != null || !mounted) return;
+      final cached = _Weather.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      if (cached != null) {
+        setState(() {
+          _weather = cached;
+          _weatherLoading = false;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveWeatherCache(_Weather weather) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('weather_cache_v1', jsonEncode(weather.toJson()));
+    } catch (_) {}
   }
 
   List<App> _appsForCategory(int category) {
@@ -298,12 +381,14 @@ class _DesignHomeState extends State<DesignHome> {
                               alignment: Alignment.topLeft,
                               child: Padding(
                                 padding: const EdgeInsets.only(top: 24, left: 30),
-                                child: _WeatherWidget(
-                                  weather: _weather,
-                                  loading: _weatherLoading,
-                                  focusNode: _weatherNode,
-                                  onActivate: _openDetails,
-                                  onDown: () => _dockNodes[0].requestFocus(),
+                                child: _Entrance(
+                                  child: _WeatherWidget(
+                                    weather: _weather,
+                                    loading: _weatherLoading,
+                                    focusNode: _weatherNode,
+                                    onActivate: _openDetails,
+                                    onDown: () => _dockNodes[0].requestFocus(),
+                                  ),
                                 ),
                               ),
                             ),
@@ -311,7 +396,15 @@ class _DesignHomeState extends State<DesignHome> {
                               alignment: Alignment.bottomCenter,
                               child: Padding(
                                 padding: const EdgeInsets.only(bottom: 22),
-                                child: _Dock(nodes: _dockNodes, weatherNode: _weatherNode, onLaunch: _launchPackage),
+                                child: _Entrance(
+                                  child: RepaintBoundary(
+                                    child: _Dock(
+                                      nodes: _dockNodes,
+                                      weatherNode: _weatherNode,
+                                      onLaunch: _launchPackage,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ],
@@ -388,10 +481,17 @@ class _RotatingWallpaperState extends State<_RotatingWallpaper> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _precacheNext());
     _timer = Timer.periodic(_kWallpaperInterval, (_) {
       if (!mounted) return;
+      _precacheNext();
       setState(() => _index = (_index + 1) % _kWallpapers.length);
     });
+  }
+
+  void _precacheNext() {
+    if (!mounted) return;
+    precacheImage(AssetImage(_kWallpapers[(_index + 1) % _kWallpapers.length]), context);
   }
 
   @override
@@ -402,7 +502,8 @@ class _RotatingWallpaperState extends State<_RotatingWallpaper> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
+    return RepaintBoundary(
+      child: Stack(
       fit: StackFit.expand,
       children: [
         AnimatedSwitcher(
@@ -430,6 +531,7 @@ class _RotatingWallpaperState extends State<_RotatingWallpaper> {
           ),
         ),
       ],
+      ),
     );
   }
 }
@@ -607,8 +709,9 @@ class _WeatherWidgetState extends State<_WeatherWidget> {
         ),
       },
       child: AnimatedScale(
-        duration: const Duration(milliseconds: 120),
-        scale: _focused ? 1.02 : 1.0,
+        duration: const Duration(milliseconds: 170),
+        curve: Curves.easeOutBack,
+        scale: _focused ? 1.03 : 1.0,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           decoration: BoxDecoration(
@@ -800,11 +903,9 @@ class _DockTileState extends State<_DockTile> {
   void initState() {
     super.initState();
     widget.focusNode.addListener(_onFocus);
-    Provider.of<AppsService>(context, listen: false)
-        .getAppIcon(widget.app.packageName)
-        .then((bytes) {
+    loadAppIcon(context, widget.app.packageName).then((bytes) {
       if (mounted) setState(() => _iconBytes = bytes);
-    }, onError: (_) {});
+    });
   }
 
   @override
@@ -836,11 +937,12 @@ class _DockTileState extends State<_DockTile> {
       },
       // Light premium focus animation: slight scale + brand colour glow.
       child: AnimatedScale(
-        duration: const Duration(milliseconds: 130),
-        curve: Curves.easeOut,
-        scale: _focused ? 1.07 : 1.0,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutBack,
+        scale: _focused ? 1.12 : 1.0,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 130),
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
           width: 132,
           height: 96,
           decoration: BoxDecoration(
@@ -851,7 +953,7 @@ class _DockTileState extends State<_DockTile> {
               width: _focused ? 2 : 1,
             ),
             boxShadow: _focused
-                ? [BoxShadow(color: accent.withOpacity(0.65), blurRadius: 24, spreadRadius: 1)]
+                ? [BoxShadow(color: accent.withOpacity(0.75), blurRadius: 32, spreadRadius: 2)]
                 : null,
           ),
           child: Column(
@@ -1415,6 +1517,43 @@ class _Weather {
   final String currentEmoji;
   final List<_ForecastDay> forecast;
 
+  Map<String, dynamic> toJson() => {
+        'temperature': temperature,
+        'apparent': apparent,
+        'humidity': humidity,
+        'wind': wind,
+        'pressure': pressure,
+        'sunrise': sunrise,
+        'sunset': sunset,
+        'description': description,
+        'currentEmoji': currentEmoji,
+        'forecast': forecast.map((day) => day.toJson()).toList(),
+      };
+
+  static _Weather? fromJson(Map<String, dynamic> json) {
+    try {
+      final days = <_ForecastDay>[];
+      for (final raw in (json['forecast'] as List<dynamic>)) {
+        final day = _ForecastDay.fromJson(raw as Map<String, dynamic>);
+        if (day != null) days.add(day);
+      }
+      return _Weather(
+        temperature: json['temperature'] as String,
+        apparent: json['apparent'] as String,
+        humidity: (json['humidity'] as num).toInt(),
+        wind: json['wind'] as String,
+        pressure: json['pressure'] as String,
+        sunrise: json['sunrise'] as String,
+        sunset: json['sunset'] as String,
+        description: json['description'] as String,
+        currentEmoji: json['currentEmoji'] as String,
+        forecast: days,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<_Weather?> fetch() async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
@@ -1521,4 +1660,26 @@ class _ForecastDay {
   final String description;
   final String max;
   final String min;
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'emoji': emoji,
+        'description': description,
+        'max': max,
+        'min': min,
+      };
+
+  static _ForecastDay? fromJson(Map<String, dynamic> json) {
+    try {
+      return _ForecastDay(
+        label: json['label'] as String,
+        emoji: json['emoji'] as String,
+        description: json['description'] as String,
+        max: json['max'] as String,
+        min: json['min'] as String,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 }
