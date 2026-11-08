@@ -17,7 +17,31 @@ const double _kLongitude = 104.0286;
 const String _kPlaceName = 'Горохово';
 
 const Duration _kIdleTimeout = Duration(minutes: 1, seconds: 30);
+const Duration _kWallpaperInterval = Duration(minutes: 4);
 const int _kAccent = 0xFFFFB84D;
+
+const List<String> _kWallpapers = [
+  'assets/wallpapers/wallpaper_01.webp',
+  'assets/wallpapers/wallpaper_02.webp',
+  'assets/wallpapers/wallpaper_03.webp',
+  'assets/wallpapers/wallpaper_04.webp',
+  'assets/wallpapers/wallpaper_05.webp',
+  'assets/wallpapers/wallpaper_06.webp',
+  'assets/wallpapers/wallpaper_07.webp',
+  'assets/wallpapers/wallpaper_10.webp',
+  'assets/wallpapers/wallpaper_12.webp',
+  'assets/wallpapers/wallpaper_13.webp',
+  'assets/wallpapers/wallpaper_14.webp',
+  'assets/wallpapers/wallpaper_15.webp',
+  'assets/wallpapers/wallpaper_16.webp',
+  'assets/wallpapers/wallpaper_17.webp',
+  'assets/wallpapers/wallpaper_18.webp',
+  'assets/wallpapers/wallpaper_19.webp',
+  'assets/wallpapers/wallpaper_20.webp',
+  'assets/wallpapers/wallpaper_22.webp',
+  'assets/wallpapers/wallpaper_23.webp',
+  'assets/wallpapers/wallpaper_24.webp',
+];
 
 class _DockApp {
   const _DockApp(this.packageName, this.label, this.icon, this.color);
@@ -42,12 +66,11 @@ class DesignHome extends StatefulWidget {
   State<DesignHome> createState() => _DesignHomeState();
 }
 
-enum _Mode { clean, panel, menu }
+enum _Mode { clean, panel, menu, forecast }
 
 class _DesignHomeState extends State<DesignHome> {
   final FLauncherChannel _channel = FLauncherChannel();
 
-  DateTime _now = DateTime.now();
   late DateTime _lastActivity;
   bool _idle = false;
   _Mode _mode = _Mode.clean;
@@ -56,7 +79,6 @@ class _DesignHomeState extends State<DesignHome> {
   _Weather? _weather;
   bool _weatherLoading = true;
 
-  late final Timer _clockTimer;
   late final Timer _weatherTimer;
   late final Timer _idleTimer;
   Timer? _weatherRetryTimer;
@@ -64,27 +86,22 @@ class _DesignHomeState extends State<DesignHome> {
   final List<FocusNode> _dockNodes = List.generate(4, (_) => FocusNode());
   final FocusNode _panelHomeNode = FocusNode();
   final FocusNode _menuFirstNode = FocusNode();
+  final FocusNode _weatherNode = FocusNode();
 
   @override
   void initState() {
     super.initState();
     _lastActivity = DateTime.now();
-    _clockTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
-    });
     _weatherTimer = Timer.periodic(const Duration(minutes: 25), (_) => _loadWeather());
-    _idleTimer = Timer.periodic(const Duration(seconds: 4), (_) => _checkIdle());
+    _idleTimer = Timer.periodic(const Duration(seconds: 3), (_) => _checkIdle());
     _loadWeather();
     HardwareKeyboard.instance.addHandler(_onKey);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _dockNodes[0].requestFocus();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focusDock());
   }
 
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
-    _clockTimer.cancel();
     _weatherTimer.cancel();
     _idleTimer.cancel();
     _weatherRetryTimer?.cancel();
@@ -93,6 +110,7 @@ class _DesignHomeState extends State<DesignHome> {
     }
     _panelHomeNode.dispose();
     _menuFirstNode.dispose();
+    _weatherNode.dispose();
     super.dispose();
   }
 
@@ -101,9 +119,20 @@ class _DesignHomeState extends State<DesignHome> {
     _lastActivity = DateTime.now();
     if (_idle) {
       setState(() => _idle = false);
+      _focusDock();
       return true;
     }
     final key = event.logicalKey;
+    if (_mode == _Mode.forecast) {
+      if (key == LogicalKeyboardKey.select ||
+          key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.escape ||
+          key == LogicalKeyboardKey.goBack) {
+        _closeAll();
+        return true;
+      }
+      return false;
+    }
     if (key == LogicalKeyboardKey.arrowLeft) {
       if (_mode == _Mode.clean) {
         _openPanel();
@@ -115,6 +144,12 @@ class _DesignHomeState extends State<DesignHome> {
       }
     }
     return false;
+  }
+
+  void _focusDock() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _mode == _Mode.clean) _dockNodes[0].requestFocus();
+    });
   }
 
   void _checkIdle() {
@@ -133,9 +168,7 @@ class _DesignHomeState extends State<DesignHome> {
 
   void _closeAll() {
     setState(() => _mode = _Mode.clean);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _dockNodes[0].requestFocus();
-    });
+    _focusDock();
   }
 
   void _openMenu(int category) {
@@ -146,6 +179,11 @@ class _DesignHomeState extends State<DesignHome> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _menuFirstNode.requestFocus();
     });
+  }
+
+  void _openForecast() {
+    setState(() => _mode = _Mode.forecast);
+    _lastActivity = DateTime.now();
   }
 
   void _backToPanel() {
@@ -223,7 +261,9 @@ class _DesignHomeState extends State<DesignHome> {
       canPop: false,
       onPopInvoked: (didPop) {
         if (didPop) return;
-        if (_mode == _Mode.menu) {
+        if (_mode == _Mode.forecast) {
+          _closeAll();
+        } else if (_mode == _Mode.menu) {
           _backToPanel();
         } else if (_mode == _Mode.panel) {
           _closeAll();
@@ -234,56 +274,78 @@ class _DesignHomeState extends State<DesignHome> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            const _AnimatedWallpaper(),
+            const _RotatingWallpaper(),
             AnimatedOpacity(
-              duration: const Duration(milliseconds: 500),
+              duration: const Duration(milliseconds: 450),
               opacity: _idle ? 0 : 1,
               child: IgnorePointer(
                 ignoring: _idle,
                 child: Stack(
                   children: [
-                    _ClockCluster(
-                      now: _now,
-                      weather: _weather,
-                      loading: _weatherLoading,
-                    ),
-                    Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 22),
-                        child: _Dock(
-                          nodes: _dockNodes,
-                          onLaunch: _launchPackage,
-                        ),
+                    ExcludeFocus(
+                      excluding: _mode != _Mode.clean,
+                      child: Stack(
+                        children: [
+                          const _ClockCluster(),
+                          Align(
+                            alignment: Alignment.topRight,
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 126, right: 32),
+                              child: _WeatherPill(
+                                weather: _weather,
+                                loading: _weatherLoading,
+                                focusNode: _weatherNode,
+                                onActivate: _openForecast,
+                              ),
+                            ),
+                          ),
+                          Align(
+                            alignment: Alignment.bottomCenter,
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 22),
+                              child: _Dock(nodes: _dockNodes, onLaunch: _launchPackage),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    _Panel(
-                      visible: _mode != _Mode.clean,
-                      homeNode: _panelHomeNode,
-                      onHome: _closeAll,
-                      onCategory: _openMenu,
+                    ExcludeFocus(
+                      excluding: _mode != _Mode.panel,
+                      child: _Panel(
+                        visible: _mode == _Mode.panel || _mode == _Mode.menu,
+                        homeNode: _panelHomeNode,
+                        onHome: _closeAll,
+                        onCategory: _openMenu,
+                      ),
                     ),
-                    _CategoryMenu(
-                      visible: _mode == _Mode.menu,
-                      title: _menuTitle(_menuCategory),
-                      apps: _appsForCategory(_menuCategory),
-                      firstNode: _menuFirstNode,
-                      onLaunch: (app) {
-                        _launch(app);
-                        _closeAll();
-                      },
+                    ExcludeFocus(
+                      excluding: _mode != _Mode.menu,
+                      child: _CategoryMenu(
+                        visible: _mode == _Mode.menu,
+                        title: _menuTitle(_menuCategory),
+                        apps: _appsForCategory(_menuCategory),
+                        firstNode: _menuFirstNode,
+                        onLaunch: (app) {
+                          _launch(app);
+                          _closeAll();
+                        },
+                      ),
+                    ),
+                    ExcludeFocus(
+                      excluding: _mode != _Mode.forecast,
+                      child: _ForecastOverlay(
+                        visible: _mode == _Mode.forecast,
+                        weather: _weather,
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
             AnimatedOpacity(
-              duration: const Duration(milliseconds: 700),
+              duration: const Duration(milliseconds: 650),
               opacity: _idle ? 1 : 0,
-              child: IgnorePointer(
-                ignoring: !_idle,
-                child: _IdleScreen(now: _now),
-              ),
+              child: IgnorePointer(ignoring: !_idle, child: const _IdleScreen()),
             ),
           ],
         ),
@@ -303,48 +365,63 @@ class _DesignHomeState extends State<DesignHome> {
   }
 }
 
-class _AnimatedWallpaper extends StatefulWidget {
-  const _AnimatedWallpaper();
+class _RotatingWallpaper extends StatefulWidget {
+  const _RotatingWallpaper();
 
   @override
-  State<_AnimatedWallpaper> createState() => _AnimatedWallpaperState();
+  State<_RotatingWallpaper> createState() => _RotatingWallpaperState();
 }
 
-class _AnimatedWallpaperState extends State<_AnimatedWallpaper> with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
+class _RotatingWallpaperState extends State<_RotatingWallpaper> {
+  int _index = 0;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      duration: const Duration(seconds: 50),
-      lowerBound: 1.0,
-      upperBound: 1.07,
-      vsync: this,
-    )..repeat(reverse: true);
+    _timer = Timer.periodic(_kWallpaperInterval, (_) {
+      if (!mounted) return;
+      setState(() => _index = (_index + 1) % _kWallpapers.length);
+    });
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _timer?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return ClipRect(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) => Transform.scale(
-          scale: _controller.value,
-          child: child,
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Static image; no continuous animation to keep the TV responsive.
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 1100),
+          switchInCurve: Curves.easeInOut,
+          switchOutCurve: Curves.easeInOut,
+          layoutBuilder: (currentChild, previousChildren) => Stack(
+            fit: StackFit.expand,
+            children: [...previousChildren, if (currentChild != null) currentChild],
+          ),
+          child: Image.asset(
+            _kWallpapers[_index],
+            key: ValueKey<int>(_index),
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+          ),
         ),
-        child: Image.asset(
-          'assets/wallpaper.jpg',
-          fit: BoxFit.cover,
-          filterQuality: FilterQuality.high,
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.black.withOpacity(0.18), Colors.black.withOpacity(0.32)],
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -353,7 +430,7 @@ class _Glass extends StatelessWidget {
   const _Glass({
     required this.child,
     this.borderRadius = 24,
-    this.blur = 26,
+    this.blur = 16,
     this.opacity = 0.10,
     this.padding = const EdgeInsets.all(14),
   });
@@ -387,17 +464,35 @@ class _Glass extends StatelessWidget {
   }
 }
 
-class _ClockCluster extends StatelessWidget {
-  const _ClockCluster({required this.now, required this.weather, required this.loading});
+class _ClockCluster extends StatefulWidget {
+  const _ClockCluster({super.key});
 
-  final DateTime now;
-  final _Weather? weather;
-  final bool loading;
+  @override
+  State<_ClockCluster> createState() => _ClockClusterState();
+}
+
+class _ClockClusterState extends State<_ClockCluster> {
+  late DateTime _now;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _now = DateTime.now();
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted) setState(() => _now = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final time =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final time = formatTime(_now);
     return Align(
       alignment: Alignment.topRight,
       child: Padding(
@@ -416,50 +511,120 @@ class _ClockCluster extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              _formatDate(now),
+              formatDate(_now),
               style: TextStyle(color: Colors.white.withOpacity(0.72), fontSize: 14),
             ),
-            const SizedBox(height: 14),
-            _WeatherPill(weather: weather, loading: loading),
           ],
         ),
       ),
     );
   }
-
-  static String _formatDate(DateTime date) {
-    const weekdays = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
-    const months = [
-      'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
-      'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
-    ];
-    return '${weekdays[date.weekday - 1]}, ${date.day} ${months[date.month - 1]}';
-  }
 }
 
-class _WeatherPill extends StatelessWidget {
-  const _WeatherPill({required this.weather, required this.loading});
+String formatTime(DateTime date) =>
+    '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+
+String formatDate(DateTime date) {
+  const weekdays = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+  const months = [
+    'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
+  ];
+  return '${weekdays[date.weekday - 1]}, ${date.day} ${months[date.month - 1]}';
+}
+
+class _WeatherPill extends StatefulWidget {
+  const _WeatherPill({
+    required this.weather,
+    required this.loading,
+    required this.focusNode,
+    required this.onActivate,
+  });
 
   final _Weather? weather;
   final bool loading;
+  final FocusNode focusNode;
+  final VoidCallback onActivate;
+
+  @override
+  State<_WeatherPill> createState() => _WeatherPillState();
+}
+
+class _WeatherPillState extends State<_WeatherPill> {
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.focusNode.addListener(_onFocus);
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onFocus);
+    super.dispose();
+  }
+
+  void _onFocus() {
+    if (mounted) setState(() => _focused = widget.focusNode.hasFocus);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final weather = this.weather;
+    final weather = widget.weather;
     final text = weather == null
-        ? (loading ? 'погода загружается…' : 'погода недоступна')
+        ? (widget.loading ? 'погода загружается…' : 'погода недоступна')
         : '${weather.currentEmoji}  ${weather.temperature}   $_kPlaceName';
-    return _Glass(
-      borderRadius: 18,
-      blur: 18,
-      opacity: 0.10,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: Colors.white.withOpacity(0.92),
-          fontSize: 15,
-          fontWeight: FontWeight.w400,
+    return FocusableActionDetector(
+      focusNode: widget.focusNode,
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            widget.onActivate();
+            return null;
+          },
+        ),
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: _focused ? const Color(_kAccent) : Colors.transparent,
+            width: _focused ? 1.5 : 0,
+          ),
+          boxShadow: _focused
+              ? [BoxShadow(color: const Color(_kAccent).withOpacity(0.5), blurRadius: 18)]
+              : null,
+        ),
+        child: _Glass(
+          borderRadius: 18,
+          blur: 12,
+          opacity: 0.10,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                text,
+                style: TextStyle(
+                  color: Colors.white.withOpacity(0.92),
+                  fontSize: 15,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.expand_more,
+                size: 16,
+                color: Colors.white.withOpacity(_focused ? 0.9 : 0.45),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -472,26 +637,49 @@ class _Dock extends StatelessWidget {
   final List<FocusNode> nodes;
   final ValueChanged<String> onLaunch;
 
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.arrowRight && key != LogicalKeyboardKey.arrowLeft) {
+      return KeyEventResult.ignored;
+    }
+    final current = nodes.indexWhere((node) => node.hasFocus);
+    if (current < 0) return KeyEventResult.ignored;
+    final next = key == LogicalKeyboardKey.arrowRight
+        ? (current + 1).clamp(0, nodes.length - 1)
+        : (current - 1).clamp(0, nodes.length - 1);
+    if (next != current) nodes[next].requestFocus();
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return _Glass(
-      borderRadius: 30,
-      blur: 30,
-      opacity: 0.10,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < _kDockApps.length; i++)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 7),
-              child: _DockTile(
-                app: _kDockApps[i],
-                focusNode: nodes[i],
-                onActivate: () => onLaunch(_kDockApps[i].packageName),
+    return Focus(
+      onKeyEvent: _handleKey,
+      child: _Glass(
+        borderRadius: 30,
+        blur: 18,
+        opacity: 0.10,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < _kDockApps.length; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7),
+                child: FocusTraversalOrder(
+                  order: NumericFocusOrder(i.toDouble()),
+                  child: _DockTile(
+                    app: _kDockApps[i],
+                    focusNode: nodes[i],
+                    onActivate: () => onLaunch(_kDockApps[i].packageName),
+                  ),
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -550,43 +738,37 @@ class _DockTileState extends State<_DockTile> {
           },
         ),
       },
-      child: AnimatedScale(
-        scale: _focused ? 1.06 : 1.0,
-        duration: const Duration(milliseconds: 140),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          width: 132,
-          height: 96,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            color: Colors.white.withOpacity(_focused ? 0.16 : 0.06),
-            border: Border.all(
-              color: _focused ? accent.withOpacity(0.95) : Colors.white.withOpacity(0.12),
-              width: _focused ? 2 : 1,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        width: 132,
+        height: 96,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          color: Colors.white.withOpacity(_focused ? 0.16 : 0.06),
+          border: Border.all(
+            color: _focused ? accent.withOpacity(0.95) : Colors.white.withOpacity(0.12),
+            width: _focused ? 2 : 1,
+          ),
+          boxShadow: _focused
+              ? [BoxShadow(color: accent.withOpacity(0.65), blurRadius: 24, spreadRadius: 1)]
+              : null,
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 44,
+              height: 44,
+              child: _iconBytes != null && _iconBytes!.isNotEmpty
+                  ? Image.memory(_iconBytes!, fit: BoxFit.contain)
+                  : Icon(widget.app.icon, color: accent, size: 34),
             ),
-            boxShadow: _focused
-                ? [
-                    BoxShadow(color: accent.withOpacity(0.65), blurRadius: 26, spreadRadius: 2),
-                  ]
-                : null,
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SizedBox(
-                width: 44,
-                height: 44,
-                child: _iconBytes != null && _iconBytes!.isNotEmpty
-                    ? Image.memory(_iconBytes!, fit: BoxFit.contain)
-                    : Icon(widget.app.icon, color: accent, size: 34),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                widget.app.label,
-                style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
-              ),
-            ],
-          ),
+            const SizedBox(height: 6),
+            Text(
+              widget.app.label,
+              style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
+            ),
+          ],
         ),
       ),
     );
@@ -609,7 +791,7 @@ class _Panel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedSlide(
-      duration: const Duration(milliseconds: 260),
+      duration: const Duration(milliseconds: 200),
       curve: Curves.easeOutCubic,
       offset: visible ? Offset.zero : const Offset(-1.3, 0),
       child: Align(
@@ -620,11 +802,11 @@ class _Panel extends StatelessWidget {
             ignoring: !visible,
             child: _Glass(
               borderRadius: 26,
-              blur: 28,
+              blur: 18,
               opacity: 0.10,
-              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
               child: SizedBox(
-                width: 176,
+                width: 168,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -634,9 +816,9 @@ class _Panel extends StatelessWidget {
                       focusNode: homeNode,
                       onActivate: onHome,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Container(height: 1, color: Colors.white.withOpacity(0.12)),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     _PanelItem(icon: Icons.build_outlined, label: 'Инструменты', onActivate: () => onCategory(0)),
                     _PanelItem(icon: Icons.settings_outlined, label: 'Настройки', onActivate: () => onCategory(1)),
                     _PanelItem(icon: Icons.apps, label: 'Все приложения', onActivate: () => onCategory(2)),
@@ -689,9 +871,9 @@ class _PanelItemState extends State<_PanelItem> {
         ),
       },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 130),
-        margin: const EdgeInsets.symmetric(vertical: 3),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        duration: const Duration(milliseconds: 110),
+        margin: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
           color: _focused ? Colors.white.withOpacity(0.16) : Colors.transparent,
@@ -700,7 +882,7 @@ class _PanelItemState extends State<_PanelItem> {
             width: _focused ? 1.5 : 1,
           ),
           boxShadow: _focused
-              ? [BoxShadow(color: const Color(_kAccent).withOpacity(0.4), blurRadius: 18)]
+              ? [BoxShadow(color: const Color(_kAccent).withOpacity(0.4), blurRadius: 16)]
               : null,
         ),
         child: Row(
@@ -744,14 +926,14 @@ class _CategoryMenu extends StatelessWidget {
     return IgnorePointer(
       ignoring: !visible,
       child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 180),
         opacity: visible ? 1 : 0,
         child: ColoredBox(
           color: Colors.black.withOpacity(0.35),
           child: Center(
             child: _Glass(
               borderRadius: 30,
-              blur: 30,
+              blur: 18,
               opacity: 0.12,
               padding: const EdgeInsets.all(22),
               child: SizedBox(
@@ -858,7 +1040,7 @@ class _MenuAppTileState extends State<_MenuAppTile> {
         ),
       },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 130),
+        duration: const Duration(milliseconds: 110),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(18),
@@ -868,7 +1050,7 @@ class _MenuAppTileState extends State<_MenuAppTile> {
             width: _focused ? 2 : 1,
           ),
           boxShadow: _focused
-              ? [BoxShadow(color: accent.withOpacity(0.55), blurRadius: 24, spreadRadius: 1)]
+              ? [BoxShadow(color: accent.withOpacity(0.55), blurRadius: 20, spreadRadius: 1)]
               : null,
         ),
         child: Row(
@@ -912,30 +1094,138 @@ class _MenuAppTileState extends State<_MenuAppTile> {
   }
 }
 
-class _IdleScreen extends StatelessWidget {
-  const _IdleScreen({required this.now});
+class _ForecastOverlay extends StatelessWidget {
+  const _ForecastOverlay({required this.visible, required this.weather});
 
-  final DateTime now;
+  final bool visible;
+  final _Weather? weather;
 
   @override
   Widget build(BuildContext context) {
-    final time =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final forecast = weather?.forecast ?? const <_ForecastDay>[];
+    return IgnorePointer(
+      ignoring: !visible,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 180),
+        opacity: visible ? 1 : 0,
+        child: ColoredBox(
+          color: Colors.black.withOpacity(0.35),
+          child: Center(
+            child: _Glass(
+              borderRadius: 28,
+              blur: 18,
+              opacity: 0.12,
+              padding: const EdgeInsets.all(22),
+              child: SizedBox(
+                width: 560,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          'Прогноз · $_kPlaceName',
+                          style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w600),
+                        ),
+                        const Spacer(),
+                        Text(
+                          'закрыть — ОК / Back',
+                          style: TextStyle(color: Colors.white.withOpacity(0.55), fontSize: 11),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    if (forecast.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 18),
+                        child: Text(
+                          'Прогноз пока недоступен',
+                          style: TextStyle(color: Colors.white54, fontSize: 14),
+                        ),
+                      )
+                    else
+                      for (final day in forecast)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 130,
+                                child: Text(
+                                  day.label,
+                                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                                ),
+                              ),
+                              Text(day.emoji, style: const TextStyle(fontSize: 20)),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  day.description,
+                                  style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 13),
+                                ),
+                              ),
+                              Text(
+                                '${day.max}  ${day.min}',
+                                style: const TextStyle(color: Colors.white, fontSize: 15),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IdleScreen extends StatefulWidget {
+  const _IdleScreen();
+
+  @override
+  State<_IdleScreen> createState() => _IdleScreenState();
+}
+
+class _IdleScreenState extends State<_IdleScreen> {
+  late DateTime _now;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _now = DateTime.now();
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted) setState(() => _now = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Colors.black.withOpacity(0.12), Colors.black.withOpacity(0.42)],
+          colors: [Colors.black.withOpacity(0.10), Colors.black.withOpacity(0.38)],
         ),
       ),
       child: Align(
-        alignment: const Alignment(0, -0.18),
+        alignment: const Alignment(0, -0.16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              time,
+              formatTime(_now),
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 116,
@@ -945,7 +1235,7 @@ class _IdleScreen extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              _ClockCluster._formatDate(now),
+              formatDate(_now),
               style: TextStyle(color: Colors.white.withOpacity(0.7), fontSize: 18),
             ),
           ],
@@ -960,11 +1250,13 @@ class _Weather {
     required this.temperature,
     required this.description,
     required this.currentEmoji,
+    required this.forecast,
   });
 
   final String temperature;
   final String description;
   final String currentEmoji;
+  final List<_ForecastDay> forecast;
 
   static Future<_Weather?> fetch() async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
@@ -972,8 +1264,9 @@ class _Weather {
       final uri = Uri.parse(
         'https://api.open-meteo.com/v1/forecast'
         '?latitude=$_kLatitude&longitude=$_kLongitude'
-        '&current=temperature_2m,weather_code,apparent_temperature,wind_speed_10m,relative_humidity_2m'
-        '&timezone=Asia%2FIrkutsk&forecast_days=1',
+        '&current=temperature_2m,weather_code'
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min'
+        '&timezone=Asia%2FIrkutsk&forecast_days=4',
       );
       final request = await client.getUrl(uri);
       final response = await request.close();
@@ -981,12 +1274,29 @@ class _Weather {
       final body = await response.transform(utf8.decoder).join();
       final json = jsonDecode(body) as Map<String, dynamic>;
       final current = json['current'] as Map<String, dynamic>;
+      final daily = json['daily'] as Map<String, dynamic>;
       final code = (current['weather_code'] as num).toInt();
       final temp = (current['temperature_2m'] as num).round();
+      final times = (daily['time'] as List<dynamic>).cast<String>();
+      final codes = (daily['weather_code'] as List<dynamic>).cast<num>();
+      final maxes = (daily['temperature_2m_max'] as List<dynamic>).cast<num>();
+      final mins = (daily['temperature_2m_min'] as List<dynamic>).cast<num>();
+      final labels = <String>['Сегодня', 'Завтра', 'Послезавтра', 'Через 3 дня'];
+      final days = <_ForecastDay>[];
+      for (var i = 0; i < times.length && i < 4; i++) {
+        days.add(_ForecastDay(
+          label: labels[i],
+          emoji: _emoji(codes[i].toInt()),
+          description: _description(codes[i].toInt()),
+          max: _degrees(maxes[i].round()),
+          min: _degrees(mins[i].round()),
+        ));
+      }
       return _Weather(
-        temperature: temp > 0 ? '+$temp°' : '$temp°',
+        temperature: _degrees(temp),
         description: _description(code),
         currentEmoji: _emoji(code),
+        forecast: days.length > 1 ? days.sublist(1) : days,
       );
     } catch (_) {
       return null;
@@ -994,6 +1304,8 @@ class _Weather {
       client.close(force: true);
     }
   }
+
+  static String _degrees(int value) => value > 0 ? '+$value°' : '$value°';
 
   static String _emoji(int code) {
     if (code == 0) return '☀️';
@@ -1023,4 +1335,20 @@ class _Weather {
     if (code >= 95) return 'гроза';
     return 'погода';
   }
+}
+
+class _ForecastDay {
+  const _ForecastDay({
+    required this.label,
+    required this.emoji,
+    required this.description,
+    required this.max,
+    required this.min,
+  });
+
+  final String label;
+  final String emoji;
+  final String description;
+  final String max;
+  final String min;
 }

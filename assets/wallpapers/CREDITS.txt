@@ -1,0 +1,22 @@
+Wallpapers from Wikimedia Commons (free licenses).
+
+wallpaper_01.webp: File:Cape Burhan, Olkhon Island, Lake Baikal, Russia.jpg
+wallpaper_02.webp: File:Olkhon, Trees on the beach at sunset, Lake Baikal, Russia.jpg
+wallpaper_03.webp: File:Olkhon Island, Capes, cliffs at sunset, Lake Baikal, Russia.jpg
+wallpaper_04.webp: File:Olkhon Island, Capes at sunset, Lake Baikal, Russia.jpg
+wallpaper_05.webp: File:Olkhon Island, View of Lake Baikal, Russia.jpg
+wallpaper_06.webp: File:Olkhon island in winter.jpg
+wallpaper_07.webp: File:Wild Horses at Cape Sasa (30954319863).jpg
+wallpaper_10.webp: File:Great nature landscape Pakistan.jpg
+wallpaper_12.webp: File:Аккемське озеро. Алтай.jpg
+wallpaper_13.webp: File:Сказка,Мечта,Красавица.jpg
+wallpaper_14.webp: File:Смотровая площадка Тилан Ту.jpg
+wallpaper_15.webp: File:Телецкое озеро утром.jpg
+wallpaper_16.webp: File:1 moraine lake pano 2019.jpg
+wallpaper_17.webp: File:A small loch in the saddle between Beinn an Dothaidh and Beinn Dorain, Scotland 01.jpg
+wallpaper_18.webp: File:Crystal Lake sunrise reflection (3988325737).jpg
+wallpaper_19.webp: File:Kilchurn Castle at sunrise.jpg
+wallpaper_20.webp: File:Lake Clearwater, Canterbury, New Zealand 02.jpg
+wallpaper_22.webp: File:Lake Louise Sunrise4.jpg
+wallpaper_23.webp: File:Lake Louise Sunrise8.jpg
+wallpaper_24.webp: File:Lake Louise Sunrise (51505040195).jpg
