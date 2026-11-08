@@ -27,6 +27,25 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Configure Gradle mirrors
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirrors.gradle <<'EOF'
+          allprojects {
+              repositories {
+                  maven { url "https://maven.aliyun.com/repository/central" }
+                  maven { url "https://repo.huaweicloud.com/repository/maven/" }
+                  maven { url "https://maven.aliyun.com/repository/google" }
+              }
+          }
+          settingsEvaluated { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url "https://maven.aliyun.com/repository/gradle-plugin" }
+                  maven { url "https://maven.aliyun.com/repository/central" }
+              }
+          }
+          EOF
+
       - name: Dependencies
         run: flutter pub get
 
