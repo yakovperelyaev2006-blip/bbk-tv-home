@@ -34,9 +34,17 @@ class _DesignHomeState extends State<DesignHome> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
-      children: [
+    return Material(
+      type: MaterialType.transparency,
+      child: DefaultTextStyle(
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 14,
+          decoration: TextDecoration.none,
+        ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
         Image.asset('assets/wallpaper.jpg', fit: BoxFit.cover),
         const DecoratedBox(
           decoration: BoxDecoration(
@@ -70,7 +78,9 @@ class _DesignHomeState extends State<DesignHome> {
             ],
           ),
         ),
-      ],
+          ],
+        ),
+      ),
     );
   }
 }
