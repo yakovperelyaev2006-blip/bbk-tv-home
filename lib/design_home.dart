@@ -17,7 +17,7 @@ const double _kLongitude = 104.0286;
 const String _kPlaceName = 'Горохово';
 
 const Duration _kIdleTimeout = Duration(minutes: 1, seconds: 30);
-const Duration _kWallpaperInterval = Duration(minutes: 4);
+const Duration _kWallpaperInterval = Duration(minutes: 2);
 const int _kAccent = 0xFFFFB84D;
 
 const List<String> _kWallpapers = [
@@ -66,7 +66,7 @@ class DesignHome extends StatefulWidget {
   State<DesignHome> createState() => _DesignHomeState();
 }
 
-enum _Mode { clean, panel, menu, forecast }
+enum _Mode { clean, panel, menu, details }
 
 class _DesignHomeState extends State<DesignHome> {
   final FLauncherChannel _channel = FLauncherChannel();
@@ -114,6 +114,7 @@ class _DesignHomeState extends State<DesignHome> {
     super.dispose();
   }
 
+  /// Global keys: waking the screensaver and closing the weather details.
   bool _onKey(KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
     _lastActivity = DateTime.now();
@@ -122,8 +123,8 @@ class _DesignHomeState extends State<DesignHome> {
       _focusDock();
       return true;
     }
-    final key = event.logicalKey;
-    if (_mode == _Mode.forecast) {
+    if (_mode == _Mode.details) {
+      final key = event.logicalKey;
       if (key == LogicalKeyboardKey.select ||
           key == LogicalKeyboardKey.enter ||
           key == LogicalKeyboardKey.escape ||
@@ -131,19 +132,23 @@ class _DesignHomeState extends State<DesignHome> {
         _closeAll();
         return true;
       }
-      return false;
-    }
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      if (_mode == _Mode.clean) {
-        _openPanel();
-        return true;
-      }
-      if (_mode == _Mode.panel) {
-        _closeAll();
-        return true;
-      }
     }
     return false;
+  }
+
+  /// Directional keys are handled in the focus tree so the dock navigation wins.
+  KeyEventResult _rootKeyHandler(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    if (event.logicalKey != LogicalKeyboardKey.arrowLeft) return KeyEventResult.ignored;
+    if (_mode == _Mode.clean) {
+      _openPanel();
+      return KeyEventResult.handled;
+    }
+    if (_mode == _Mode.panel) {
+      _closeAll();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _focusDock() {
@@ -181,8 +186,8 @@ class _DesignHomeState extends State<DesignHome> {
     });
   }
 
-  void _openForecast() {
-    setState(() => _mode = _Mode.forecast);
+  void _openDetails() {
+    setState(() => _mode = _Mode.details);
     _lastActivity = DateTime.now();
   }
 
@@ -261,7 +266,7 @@ class _DesignHomeState extends State<DesignHome> {
       canPop: false,
       onPopInvoked: (didPop) {
         if (didPop) return;
-        if (_mode == _Mode.forecast) {
+        if (_mode == _Mode.details) {
           _closeAll();
         } else if (_mode == _Mode.menu) {
           _backToPanel();
@@ -280,65 +285,68 @@ class _DesignHomeState extends State<DesignHome> {
               opacity: _idle ? 0 : 1,
               child: IgnorePointer(
                 ignoring: _idle,
-                child: Stack(
-                  children: [
-                    ExcludeFocus(
-                      excluding: _mode != _Mode.clean,
-                      child: Stack(
-                        children: [
-                          const _ClockCluster(),
-                          Align(
-                            alignment: Alignment.topRight,
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 126, right: 32),
-                              child: _WeatherPill(
-                                weather: _weather,
-                                loading: _weatherLoading,
-                                focusNode: _weatherNode,
-                                onActivate: _openForecast,
+                child: Focus(
+                  onKeyEvent: _rootKeyHandler,
+                  child: Stack(
+                    children: [
+                      ExcludeFocus(
+                        excluding: _mode != _Mode.clean,
+                        child: Stack(
+                          children: [
+                            const _ClockCluster(),
+                            Align(
+                              alignment: Alignment.topLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 24, left: 30),
+                                child: _WeatherWidget(
+                                  weather: _weather,
+                                  loading: _weatherLoading,
+                                  focusNode: _weatherNode,
+                                  onActivate: _openDetails,
+                                ),
                               ),
                             ),
-                          ),
-                          Align(
-                            alignment: Alignment.bottomCenter,
-                            child: Padding(
-                              padding: const EdgeInsets.only(bottom: 22),
-                              child: _Dock(nodes: _dockNodes, onLaunch: _launchPackage),
+                            Align(
+                              alignment: Alignment.bottomCenter,
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 22),
+                                child: _Dock(nodes: _dockNodes, onLaunch: _launchPackage),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                    ExcludeFocus(
-                      excluding: _mode != _Mode.panel,
-                      child: _Panel(
-                        visible: _mode == _Mode.panel || _mode == _Mode.menu,
-                        homeNode: _panelHomeNode,
-                        onHome: _closeAll,
-                        onCategory: _openMenu,
+                      ExcludeFocus(
+                        excluding: _mode != _Mode.panel,
+                        child: _Panel(
+                          visible: _mode == _Mode.panel || _mode == _Mode.menu,
+                          homeNode: _panelHomeNode,
+                          onHome: _closeAll,
+                          onCategory: _openMenu,
+                        ),
                       ),
-                    ),
-                    ExcludeFocus(
-                      excluding: _mode != _Mode.menu,
-                      child: _CategoryMenu(
-                        visible: _mode == _Mode.menu,
-                        title: _menuTitle(_menuCategory),
-                        apps: _appsForCategory(_menuCategory),
-                        firstNode: _menuFirstNode,
-                        onLaunch: (app) {
-                          _launch(app);
-                          _closeAll();
-                        },
+                      ExcludeFocus(
+                        excluding: _mode != _Mode.menu,
+                        child: _CategoryMenu(
+                          visible: _mode == _Mode.menu,
+                          title: _menuTitle(_menuCategory),
+                          apps: _appsForCategory(_menuCategory),
+                          firstNode: _menuFirstNode,
+                          onLaunch: (app) {
+                            _launch(app);
+                            _closeAll();
+                          },
+                        ),
                       ),
-                    ),
-                    ExcludeFocus(
-                      excluding: _mode != _Mode.forecast,
-                      child: _ForecastOverlay(
-                        visible: _mode == _Mode.forecast,
-                        weather: _weather,
+                      ExcludeFocus(
+                        excluding: _mode != _Mode.details,
+                        child: _DetailsOverlay(
+                          visible: _mode == _Mode.details,
+                          weather: _weather,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -396,7 +404,6 @@ class _RotatingWallpaperState extends State<_RotatingWallpaper> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Static image; no continuous animation to keep the TV responsive.
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 1100),
           switchInCurve: Curves.easeInOut,
@@ -465,7 +472,7 @@ class _Glass extends StatelessWidget {
 }
 
 class _ClockCluster extends StatefulWidget {
-  const _ClockCluster({super.key});
+  const _ClockCluster();
 
   @override
   State<_ClockCluster> createState() => _ClockClusterState();
@@ -492,7 +499,6 @@ class _ClockClusterState extends State<_ClockCluster> {
 
   @override
   Widget build(BuildContext context) {
-    final time = formatTime(_now);
     return Align(
       alignment: Alignment.topRight,
       child: Padding(
@@ -501,7 +507,7 @@ class _ClockClusterState extends State<_ClockCluster> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Text(
-              time,
+              formatTime(_now),
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 52,
@@ -533,8 +539,9 @@ String formatDate(DateTime date) {
   return '${weekdays[date.weekday - 1]}, ${date.day} ${months[date.month - 1]}';
 }
 
-class _WeatherPill extends StatefulWidget {
-  const _WeatherPill({
+/// Always visible forecast widget (current conditions + 3 days).
+class _WeatherWidget extends StatefulWidget {
+  const _WeatherWidget({
     required this.weather,
     required this.loading,
     required this.focusNode,
@@ -547,10 +554,10 @@ class _WeatherPill extends StatefulWidget {
   final VoidCallback onActivate;
 
   @override
-  State<_WeatherPill> createState() => _WeatherPillState();
+  State<_WeatherWidget> createState() => _WeatherWidgetState();
 }
 
-class _WeatherPillState extends State<_WeatherPill> {
+class _WeatherWidgetState extends State<_WeatherWidget> {
   bool _focused = false;
 
   @override
@@ -572,9 +579,6 @@ class _WeatherPillState extends State<_WeatherPill> {
   @override
   Widget build(BuildContext context) {
     final weather = widget.weather;
-    final text = weather == null
-        ? (widget.loading ? 'погода загружается…' : 'погода недоступна')
-        : '${weather.currentEmoji}  ${weather.temperature}   $_kPlaceName';
     return FocusableActionDetector(
       focusNode: widget.focusNode,
       shortcuts: const <ShortcutActivator, Intent>{
@@ -589,44 +593,111 @@ class _WeatherPillState extends State<_WeatherPill> {
           },
         ),
       },
-      child: AnimatedContainer(
+      child: AnimatedScale(
         duration: const Duration(milliseconds: 120),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: _focused ? const Color(_kAccent) : Colors.transparent,
-            width: _focused ? 1.5 : 0,
+        scale: _focused ? 1.02 : 1.0,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: _focused ? const Color(_kAccent) : Colors.transparent,
+              width: _focused ? 1.5 : 0,
+            ),
+            boxShadow: _focused
+                ? [BoxShadow(color: const Color(_kAccent).withOpacity(0.45), blurRadius: 20)]
+                : null,
           ),
-          boxShadow: _focused
-              ? [BoxShadow(color: const Color(_kAccent).withOpacity(0.5), blurRadius: 18)]
-              : null,
-        ),
-        child: _Glass(
-          borderRadius: 18,
-          blur: 12,
-          opacity: 0.10,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                text,
-                style: TextStyle(
-                  color: Colors.white.withOpacity(0.92),
-                  fontSize: 15,
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Icon(
-                Icons.expand_more,
-                size: 16,
-                color: Colors.white.withOpacity(_focused ? 0.9 : 0.45),
-              ),
-            ],
+          child: _Glass(
+            borderRadius: 22,
+            blur: 14,
+            opacity: 0.10,
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+            child: SizedBox(
+              width: 380,
+              child: weather == null ? _placeholder() : _content(weather),
+            ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _placeholder() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          widget.loading ? Icons.cloud_sync_outlined : Icons.cloud_off,
+          color: widget.loading ? const Color(0xFFFFC46B) : Colors.white38,
+          size: 30,
+        ),
+        const SizedBox(width: 12),
+        Text(
+          widget.loading ? 'Горохово · загрузка…' : 'Горохово · нет данных',
+          style: TextStyle(color: Colors.white.withOpacity(0.85), fontSize: 14),
+        ),
+      ],
+    );
+  }
+
+  Widget _content(_Weather weather) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(weather.currentEmoji, style: const TextStyle(fontSize: 30)),
+            const SizedBox(width: 10),
+            Text(
+              weather.temperature,
+              style: const TextStyle(color: Colors.white, fontSize: 30, fontWeight: FontWeight.w300),
+            ),
+            const SizedBox(width: 12),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  _kPlaceName,
+                  style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  weather.description,
+                  style: TextStyle(color: Colors.white.withOpacity(0.65), fontSize: 11),
+                ),
+              ],
+            ),
+            const Spacer(),
+            Icon(Icons.expand_more, size: 16, color: Colors.white.withOpacity(0.45)),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Container(height: 1, color: Colors.white.withOpacity(0.14)),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            for (final day in weather.forecast)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    day.label,
+                    style: TextStyle(color: Colors.white.withOpacity(0.65), fontSize: 10.5),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(day.emoji, style: const TextStyle(fontSize: 16)),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${day.max} / ${day.min}',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -642,16 +713,22 @@ class _Dock extends StatelessWidget {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
-    if (key != LogicalKeyboardKey.arrowRight && key != LogicalKeyboardKey.arrowLeft) {
-      return KeyEventResult.ignored;
-    }
     final current = nodes.indexWhere((node) => node.hasFocus);
     if (current < 0) return KeyEventResult.ignored;
-    final next = key == LogicalKeyboardKey.arrowRight
-        ? (current + 1).clamp(0, nodes.length - 1)
-        : (current - 1).clamp(0, nodes.length - 1);
-    if (next != current) nodes[next].requestFocus();
-    return KeyEventResult.handled;
+    if (key == LogicalKeyboardKey.arrowRight) {
+      final next = (current + 1).clamp(0, nodes.length - 1);
+      if (next != current) nodes[next].requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (current > 0) {
+        nodes[current - 1].requestFocus();
+        return KeyEventResult.handled;
+      }
+      // On the first tile let the root handler open the side panel.
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -660,7 +737,7 @@ class _Dock extends StatelessWidget {
       onKeyEvent: _handleKey,
       child: _Glass(
         borderRadius: 30,
-        blur: 18,
+        blur: 16,
         opacity: 0.10,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
@@ -738,37 +815,43 @@ class _DockTileState extends State<_DockTile> {
           },
         ),
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        width: 132,
-        height: 96,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          color: Colors.white.withOpacity(_focused ? 0.16 : 0.06),
-          border: Border.all(
-            color: _focused ? accent.withOpacity(0.95) : Colors.white.withOpacity(0.12),
-            width: _focused ? 2 : 1,
+      // Light premium focus animation: slight scale + brand colour glow.
+      child: AnimatedScale(
+        duration: const Duration(milliseconds: 130),
+        curve: Curves.easeOut,
+        scale: _focused ? 1.07 : 1.0,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 130),
+          width: 132,
+          height: 96,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            color: Colors.white.withOpacity(_focused ? 0.18 : 0.06),
+            border: Border.all(
+              color: _focused ? accent.withOpacity(0.95) : Colors.white.withOpacity(0.12),
+              width: _focused ? 2 : 1,
+            ),
+            boxShadow: _focused
+                ? [BoxShadow(color: accent.withOpacity(0.65), blurRadius: 24, spreadRadius: 1)]
+                : null,
           ),
-          boxShadow: _focused
-              ? [BoxShadow(color: accent.withOpacity(0.65), blurRadius: 24, spreadRadius: 1)]
-              : null,
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: 44,
-              height: 44,
-              child: _iconBytes != null && _iconBytes!.isNotEmpty
-                  ? Image.memory(_iconBytes!, fit: BoxFit.contain)
-                  : Icon(widget.app.icon, color: accent, size: 34),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              widget.app.label,
-              style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
-            ),
-          ],
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: _iconBytes != null && _iconBytes!.isNotEmpty
+                    ? Image.memory(_iconBytes!, fit: BoxFit.contain)
+                    : Icon(widget.app.icon, color: accent, size: 34),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                widget.app.label,
+                style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -802,7 +885,7 @@ class _Panel extends StatelessWidget {
             ignoring: !visible,
             child: _Glass(
               borderRadius: 26,
-              blur: 18,
+              blur: 16,
               opacity: 0.10,
               padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
               child: SizedBox(
@@ -933,7 +1016,7 @@ class _CategoryMenu extends StatelessWidget {
           child: Center(
             child: _Glass(
               borderRadius: 30,
-              blur: 18,
+              blur: 16,
               opacity: 0.12,
               padding: const EdgeInsets.all(22),
               child: SizedBox(
@@ -1094,15 +1177,15 @@ class _MenuAppTileState extends State<_MenuAppTile> {
   }
 }
 
-class _ForecastOverlay extends StatelessWidget {
-  const _ForecastOverlay({required this.visible, required this.weather});
+class _DetailsOverlay extends StatelessWidget {
+  const _DetailsOverlay({required this.visible, required this.weather});
 
   final bool visible;
   final _Weather? weather;
 
   @override
   Widget build(BuildContext context) {
-    final forecast = weather?.forecast ?? const <_ForecastDay>[];
+    final weather = this.weather;
     return IgnorePointer(
       ignoring: !visible,
       child: AnimatedOpacity(
@@ -1113,71 +1196,114 @@ class _ForecastOverlay extends StatelessWidget {
           child: Center(
             child: _Glass(
               borderRadius: 28,
-              blur: 18,
+              blur: 16,
               opacity: 0.12,
               padding: const EdgeInsets.all(22),
               child: SizedBox(
-                width: 560,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text(
-                          'Прогноз · $_kPlaceName',
-                          style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w600),
-                        ),
-                        const Spacer(),
-                        Text(
-                          'закрыть — ОК / Back',
-                          style: TextStyle(color: Colors.white.withOpacity(0.55), fontSize: 11),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    if (forecast.isEmpty)
-                      const Padding(
+                width: 620,
+                child: weather == null
+                    ? const Padding(
                         padding: EdgeInsets.symmetric(vertical: 18),
                         child: Text(
-                          'Прогноз пока недоступен',
-                          style: TextStyle(color: Colors.white54, fontSize: 14),
+                          'Данные о погоде пока недоступны',
+                          style: TextStyle(color: Colors.white70, fontSize: 15),
                         ),
                       )
-                    else
-                      for (final day in forecast)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 7),
-                          child: Row(
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
                             children: [
-                              SizedBox(
-                                width: 130,
-                                child: Text(
-                                  day.label,
-                                  style: const TextStyle(color: Colors.white, fontSize: 15),
-                                ),
-                              ),
-                              Text(day.emoji, style: const TextStyle(fontSize: 20)),
+                              Text(weather.currentEmoji, style: const TextStyle(fontSize: 30)),
                               const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  day.description,
-                                  style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 13),
-                                ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Погода · $_kPlaceName',
+                                    style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600),
+                                  ),
+                                  Text(
+                                    '${weather.temperature}, ${weather.description}',
+                                    style: TextStyle(color: Colors.white.withOpacity(0.7), fontSize: 12),
+                                  ),
+                                ],
                               ),
+                              const Spacer(),
                               Text(
-                                '${day.max}  ${day.min}',
-                                style: const TextStyle(color: Colors.white, fontSize: 15),
+                                'закрыть — ОК / Back',
+                                style: TextStyle(color: Colors.white.withOpacity(0.55), fontSize: 11),
                               ),
                             ],
                           ),
-                        ),
-                  ],
-                ),
+                          const SizedBox(height: 14),
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: 10,
+                            children: [
+                              _detail('Ощущается', weather.apparent),
+                              _detail('Влажность', '${weather.humidity}%'),
+                              _detail('Ветер', '${weather.wind} м/с'),
+                              _detail('Давление', '${weather.pressure} гПа'),
+                              _detail('Восход', weather.sunrise),
+                              _detail('Закат', weather.sunset),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          Container(height: 1, color: Colors.white.withOpacity(0.14)),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              for (final day in weather.forecast)
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      day.label,
+                                      style: TextStyle(color: Colors.white.withOpacity(0.7), fontSize: 11),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Row(
+                                      children: [
+                                        Text(day.emoji, style: const TextStyle(fontSize: 16)),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          '${day.max} / ${day.min}',
+                                          style: const TextStyle(color: Colors.white, fontSize: 13),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          day.description,
+                                          style: TextStyle(color: Colors.white.withOpacity(0.55), fontSize: 10.5),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _detail(String label, String value) {
+    return SizedBox(
+      width: 176,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: TextStyle(color: Colors.white.withOpacity(0.55), fontSize: 10.5)),
+          const SizedBox(height: 2),
+          Text(value, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500)),
+        ],
       ),
     );
   }
@@ -1248,12 +1374,24 @@ class _IdleScreenState extends State<_IdleScreen> {
 class _Weather {
   const _Weather({
     required this.temperature,
+    required this.apparent,
+    required this.humidity,
+    required this.wind,
+    required this.pressure,
+    required this.sunrise,
+    required this.sunset,
     required this.description,
     required this.currentEmoji,
     required this.forecast,
   });
 
   final String temperature;
+  final String apparent;
+  final int humidity;
+  final String wind;
+  final String pressure;
+  final String sunrise;
+  final String sunset;
   final String description;
   final String currentEmoji;
   final List<_ForecastDay> forecast;
@@ -1264,8 +1402,8 @@ class _Weather {
       final uri = Uri.parse(
         'https://api.open-meteo.com/v1/forecast'
         '?latitude=$_kLatitude&longitude=$_kLongitude'
-        '&current=temperature_2m,weather_code'
-        '&daily=weather_code,temperature_2m_max,temperature_2m_min'
+        '&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,surface_pressure'
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset'
         '&timezone=Asia%2FIrkutsk&forecast_days=4',
       );
       final request = await client.getUrl(uri);
@@ -1281,11 +1419,13 @@ class _Weather {
       final codes = (daily['weather_code'] as List<dynamic>).cast<num>();
       final maxes = (daily['temperature_2m_max'] as List<dynamic>).cast<num>();
       final mins = (daily['temperature_2m_min'] as List<dynamic>).cast<num>();
-      final labels = <String>['Сегодня', 'Завтра', 'Послезавтра', 'Через 3 дня'];
+      final sunrises = (daily['sunrise'] as List<dynamic>).cast<String>();
+      final sunsets = (daily['sunset'] as List<dynamic>).cast<String>();
+      final labels = <String>['Завтра', 'Послезавтра', 'Через 3 дня'];
       final days = <_ForecastDay>[];
-      for (var i = 0; i < times.length && i < 4; i++) {
+      for (var i = 1; i < times.length && i < 4; i++) {
         days.add(_ForecastDay(
-          label: labels[i],
+          label: labels[i - 1],
           emoji: _emoji(codes[i].toInt()),
           description: _description(codes[i].toInt()),
           max: _degrees(maxes[i].round()),
@@ -1294,15 +1434,26 @@ class _Weather {
       }
       return _Weather(
         temperature: _degrees(temp),
+        apparent: _degrees((current['apparent_temperature'] as num).round()),
+        humidity: (current['relative_humidity_2m'] as num).round(),
+        wind: ((current['wind_speed_10m'] as num).round()).toString(),
+        pressure: ((current['surface_pressure'] as num).round()).toString(),
+        sunrise: _shortTime(sunrises.isNotEmpty ? sunrises.first : ''),
+        sunset: _shortTime(sunsets.isNotEmpty ? sunsets.first : ''),
         description: _description(code),
         currentEmoji: _emoji(code),
-        forecast: days.length > 1 ? days.sublist(1) : days,
+        forecast: days,
       );
     } catch (_) {
       return null;
     } finally {
       client.close(force: true);
     }
+  }
+
+  static String _shortTime(String iso) {
+    if (iso.length >= 16) return iso.substring(11, 16);
+    return iso;
   }
 
   static String _degrees(int value) => value > 0 ? '+$value°' : '$value°';
