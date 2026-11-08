@@ -42,6 +42,15 @@ const List<String> _kWallpapers = [
   'assets/wallpapers/wallpaper_22.webp',
   'assets/wallpapers/wallpaper_23.webp',
   'assets/wallpapers/wallpaper_24.webp',
+  'assets/wallpapers/wallpaper_25.webp',
+  'assets/wallpapers/wallpaper_26.webp',
+  'assets/wallpapers/wallpaper_28.webp',
+  'assets/wallpapers/wallpaper_29.webp',
+  'assets/wallpapers/wallpaper_30.webp',
+  'assets/wallpapers/wallpaper_31.webp',
+  'assets/wallpapers/wallpaper_32.webp',
+  'assets/wallpapers/wallpaper_33.webp',
+  'assets/wallpapers/wallpaper_34.webp',
 ];
 
 final Map<String, Future<Uint8List?>> _kIconCache = <String, Future<Uint8List?>>{};
@@ -104,6 +113,7 @@ class _DesignHomeState extends State<DesignHome> {
   final FLauncherChannel _channel = FLauncherChannel();
 
   late DateTime _lastActivity;
+  DateTime? _suppressUntil;
   bool _idle = false;
   _Mode _mode = _Mode.clean;
   int _menuCategory = 0;
@@ -151,10 +161,17 @@ class _DesignHomeState extends State<DesignHome> {
   }
 
   /// Global keys: waking the screensaver and closing the weather details.
+  bool _activationBlocked() {
+    final until = _suppressUntil;
+    return until != null && DateTime.now().isBefore(until);
+  }
+
   bool _onKey(KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
     _lastActivity = DateTime.now();
     if (_idle) {
+      // The wake key must never activate the focused dock app.
+      _suppressUntil = DateTime.now().add(const Duration(milliseconds: 700));
       setState(() => _idle = false);
       _focusDock();
       return true;
@@ -225,6 +242,7 @@ class _DesignHomeState extends State<DesignHome> {
   }
 
   void _openPanel() {
+    if (_activationBlocked()) return;
     setState(() => _mode = _Mode.panel);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _panelHomeNode.requestFocus();
@@ -237,6 +255,7 @@ class _DesignHomeState extends State<DesignHome> {
   }
 
   void _openMenu(int category) {
+    if (_activationBlocked()) return;
     setState(() {
       _mode = _Mode.menu;
       _menuCategory = category;
@@ -247,6 +266,7 @@ class _DesignHomeState extends State<DesignHome> {
   }
 
   void _openDetails() {
+    if (_activationBlocked()) return;
     setState(() => _mode = _Mode.details);
     _lastActivity = DateTime.now();
   }
@@ -258,9 +278,13 @@ class _DesignHomeState extends State<DesignHome> {
     });
   }
 
-  void _launch(App app) => context.read<AppsService>().launchApp(app);
+  void _launch(App app) {
+    if (_activationBlocked()) return;
+    context.read<AppsService>().launchApp(app);
+  }
 
   void _launchPackage(String packageName) {
+    if (_activationBlocked()) return;
     final service = context.read<AppsService>();
     final match = service.applications.where((app) => app.packageName == packageName);
     if (match.isNotEmpty) {
@@ -475,18 +499,39 @@ class _RotatingWallpaper extends StatefulWidget {
 }
 
 class _RotatingWallpaperState extends State<_RotatingWallpaper> {
+  static const String _prefsKey = 'wallpaper_index_v1';
+
   int _index = 0;
   Timer? _timer;
 
   @override
   void initState() {
     super.initState();
+    _restoreIndex();
     WidgetsBinding.instance.addPostFrameCallback((_) => _precacheNext());
     _timer = Timer.periodic(_kWallpaperInterval, (_) {
       if (!mounted) return;
       _precacheNext();
       setState(() => _index = (_index + 1) % _kWallpapers.length);
+      _persistIndex();
     });
+  }
+
+  Future<void> _restoreIndex() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getInt(_prefsKey);
+      if (saved != null && mounted) {
+        setState(() => _index = saved % _kWallpapers.length);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistIndex() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefsKey, _index);
+    } catch (_) {}
   }
 
   void _precacheNext() {
