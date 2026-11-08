@@ -147,6 +147,7 @@ class _DesignHomeState extends State<DesignHome> {
   }
 
   List<App> _filterApps(List<App> apps) {
+    if (_selected == 4) return const [];
     final category = _kCategories[_selected];
     final visible = apps.where((app) => !app.hidden).toList();
     if (category.packages == null) return visible;
@@ -556,6 +557,7 @@ class _Content extends StatelessWidget {
       ),
       itemCount: apps.length,
       itemBuilder: (context, index) => _AppTile(
+        key: ValueKey<String>(apps[index].packageName),
         app: apps[index],
         onActivate: () => onLaunch(apps[index]),
       ),
@@ -575,11 +577,27 @@ class _AppTile extends StatefulWidget {
 
 class _AppTileState extends State<_AppTile> {
   bool _focused = false;
-  late final Future<Uint8List?> _icon =
-      Provider.of<AppsService>(context, listen: false).getAppIcon(widget.app.packageName).then<Uint8List?>(
-        (bytes) => bytes,
-        onError: (_, __) => null,
-      );
+  late Future<Uint8List?> _icon;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadIcon();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AppTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.app.packageName != widget.app.packageName) {
+      _loadIcon();
+    }
+  }
+
+  void _loadIcon() {
+    _icon = Provider.of<AppsService>(context, listen: false)
+        .getAppIcon(widget.app.packageName)
+        .then<Uint8List?>((bytes) => bytes, onError: (_, __) => null);
+  }
 
   @override
   Widget build(BuildContext context) {
