@@ -56,6 +56,12 @@ android {
 
     signingConfigs {
         debug {}
+        release {
+            storeFile file("upload-keystore.jks")
+            storePassword "bbkhometv"
+            keyAlias "bbkhome"
+            keyPassword "bbkhometv"
+        }
     }
 
     buildTypes {
