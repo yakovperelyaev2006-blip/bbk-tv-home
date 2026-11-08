@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,10 +11,29 @@ import 'package:flauncher/flauncher_channel.dart';
 import 'package:flauncher/models/app.dart';
 import 'package:flauncher/providers/apps_service.dart';
 
-/// Weather for the village of Gorokhovo, Irkutsk region.
+/// Gorokhovo village, Irkutsk region.
 const double _kLatitude = 52.8065;
 const double _kLongitude = 104.0286;
 const String _kPlaceName = 'Горохово';
+
+const Duration _kIdleTimeout = Duration(minutes: 1, seconds: 30);
+const int _kAccent = 0xFFFFB84D;
+
+class _DockApp {
+  const _DockApp(this.packageName, this.label, this.icon, this.color);
+
+  final String packageName;
+  final String label;
+  final IconData icon;
+  final Color color;
+}
+
+const List<_DockApp> _kDockApps = [
+  _DockApp('com.yandex.tv.ytplayer', 'YouTube', Icons.play_circle_fill, Color(0xFFFF0000)),
+  _DockApp('com.vk.tv', 'VK Видео', Icons.videocam, Color(0xFF2787F5)),
+  _DockApp('free.zona', 'FreeZona', Icons.live_tv, Color(0xFF2E9BD6)),
+  _DockApp('com.lazycatsoftware.lmd', 'LM', Icons.movie_filter, Color(0xFF2FA65A)),
+];
 
 class DesignHome extends StatefulWidget {
   const DesignHome({super.key});
@@ -22,46 +42,120 @@ class DesignHome extends StatefulWidget {
   State<DesignHome> createState() => _DesignHomeState();
 }
 
+enum _Mode { clean, panel, menu }
+
 class _DesignHomeState extends State<DesignHome> {
   final FLauncherChannel _channel = FLauncherChannel();
 
   DateTime _now = DateTime.now();
-  Timer? _clockTimer;
-  Timer? _weatherTimer;
-  int _selected = 0;
+  late DateTime _lastActivity;
+  bool _idle = false;
+  _Mode _mode = _Mode.clean;
+  int _menuCategory = 0;
 
   _Weather? _weather;
   bool _weatherLoading = true;
 
+  late final Timer _clockTimer;
+  late final Timer _weatherTimer;
+  late final Timer _idleTimer;
+  Timer? _weatherRetryTimer;
+
+  final List<FocusNode> _dockNodes = List.generate(4, (_) => FocusNode());
+  final FocusNode _panelHomeNode = FocusNode();
+  final FocusNode _menuFirstNode = FocusNode();
+
   @override
   void initState() {
     super.initState();
-    _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+    _lastActivity = DateTime.now();
+    _clockTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
+    _weatherTimer = Timer.periodic(const Duration(minutes: 25), (_) => _loadWeather());
+    _idleTimer = Timer.periodic(const Duration(seconds: 4), (_) => _checkIdle());
     _loadWeather();
-    _weatherTimer = Timer.periodic(const Duration(minutes: 30), (_) => _loadWeather());
+    HardwareKeyboard.instance.addHandler(_onKey);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _dockNodes[0].requestFocus();
+    });
   }
 
   @override
   void dispose() {
-    _clockTimer?.cancel();
-    _weatherTimer?.cancel();
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    _clockTimer.cancel();
+    _weatherTimer.cancel();
+    _idleTimer.cancel();
+    _weatherRetryTimer?.cancel();
+    for (final node in _dockNodes) {
+      node.dispose();
+    }
+    _panelHomeNode.dispose();
+    _menuFirstNode.dispose();
     super.dispose();
   }
 
-  Future<void> _loadWeather() async {
-    final updated = await _Weather.fetch();
-    if (!mounted) return;
-    setState(() {
-      _weatherLoading = false;
-      if (updated != null) _weather = updated;
+  bool _onKey(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    _lastActivity = DateTime.now();
+    if (_idle) {
+      setState(() => _idle = false);
+      return true;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (_mode == _Mode.clean) {
+        _openPanel();
+        return true;
+      }
+      if (_mode == _Mode.panel) {
+        _closeAll();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _checkIdle() {
+    if (_idle || !mounted) return;
+    if (DateTime.now().difference(_lastActivity) > _kIdleTimeout) {
+      setState(() => _idle = true);
+    }
+  }
+
+  void _openPanel() {
+    setState(() => _mode = _Mode.panel);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _panelHomeNode.requestFocus();
     });
   }
 
-  void _launch(App app) {
-    context.read<AppsService>().launchApp(app);
+  void _closeAll() {
+    setState(() => _mode = _Mode.clean);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _dockNodes[0].requestFocus();
+    });
   }
+
+  void _openMenu(int category) {
+    setState(() {
+      _mode = _Mode.menu;
+      _menuCategory = category;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _menuFirstNode.requestFocus();
+    });
+  }
+
+  void _backToPanel() {
+    setState(() => _mode = _Mode.panel);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _panelHomeNode.requestFocus();
+    });
+  }
+
+  void _launch(App app) => context.read<AppsService>().launchApp(app);
 
   void _launchPackage(String packageName) {
     final service = context.read<AppsService>();
@@ -73,588 +167,299 @@ class _DesignHomeState extends State<DesignHome> {
     }
   }
 
+  Future<void> _loadWeather() async {
+    final updated = await _Weather.fetch();
+    if (!mounted) return;
+    setState(() {
+      _weatherLoading = false;
+      if (updated != null) _weather = updated;
+    });
+    if (updated == null) {
+      _weatherRetryTimer?.cancel();
+      _weatherRetryTimer = Timer(const Duration(seconds: 45), _loadWeather);
+    }
+  }
+
+  List<App> _appsForCategory(int category) {
+    final apps = context.read<AppsService>().applications.where((app) => !app.hidden).toList();
+    final dockPackages = _kDockApps.map((app) => app.packageName).toSet();
+    switch (category) {
+      case 0:
+        const tools = {
+          'com.free.vpn.planet.tv',
+          'com.surfshark.vpnclient.android',
+          'com.v2ray.ang',
+          'net.openvpn.openvpn',
+          'online.vpnnaruzhu.client.android',
+          'com.alphainventor.filemanager',
+        };
+        final explicit = apps.where((app) => tools.contains(app.packageName)).toList();
+        if (explicit.isNotEmpty) return explicit;
+        return apps.where((app) {
+          final name = app.name.toLowerCase();
+          return ['vpn', 'surfshark', 'v2ray', 'openvpn', 'планет', 'planet', 'файл', 'file'].any(name.contains);
+        }).toList();
+      case 1:
+        const settings = {
+          'com.android.tv.settings',
+          'com.yandex.tv.settings',
+          'com.android.wallpaperpicker',
+          'ru.yandex.androidkeyboard.tv',
+        };
+        final explicit = apps.where((app) => settings.contains(app.packageName)).toList();
+        if (explicit.isNotEmpty) return explicit;
+        return apps.where((app) {
+          final name = app.name.toLowerCase();
+          return ['настройк', 'settings', 'wi-fi', 'wifi', 'клавиатур', 'keyboard', 'обои'].any(name.contains);
+        }).toList();
+      default:
+        return apps.where((app) => !dockPackages.contains(app.packageName)).toList();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final appsService = context.watch<AppsService>();
-    final apps = _filterApps(appsService.applications);
-
-    return Material(
-      type: MaterialType.transparency,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Image.asset('assets/wallpaper.jpg', fit: BoxFit.cover),
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0x4D020407), Color(0xA6020407)],
-              ),
-            ),
-          ),
-          SafeArea(
-            child: Row(
-              children: [
-                _Sidebar(
-                  selected: _selected,
-                  onSelect: (index) => setState(() => _selected = index),
-                ),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _TopBar(now: _now),
-                        const SizedBox(height: 12),
-                        _WeatherCard(
-                          weather: _weather,
-                          loading: _weatherLoading,
-                          onRetry: _loadWeather,
-                        ),
-                        const SizedBox(height: 14),
-                        Text(
-                          _kCategories[_selected].title,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 20,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Expanded(
-                          child: _Content(
-                            apps: apps,
-                            emptyHint: _selected == 4
-                                ? 'Входы HDMI будут здесь (следующая итерация)'
-                                : 'Приложения не найдены',
-                            onLaunch: _launch,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        _Dock(onLaunchPackage: _launchPackage),
-                      ],
+    return PopScope(
+      canPop: false,
+      onPopInvoked: (didPop) {
+        if (didPop) return;
+        if (_mode == _Mode.menu) {
+          _backToPanel();
+        } else if (_mode == _Mode.panel) {
+          _closeAll();
+        }
+      },
+      child: Material(
+        type: MaterialType.transparency,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const _AnimatedWallpaper(),
+            AnimatedOpacity(
+              duration: const Duration(milliseconds: 500),
+              opacity: _idle ? 0 : 1,
+              child: IgnorePointer(
+                ignoring: _idle,
+                child: Stack(
+                  children: [
+                    _ClockCluster(
+                      now: _now,
+                      weather: _weather,
+                      loading: _weatherLoading,
                     ),
-                  ),
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 22),
+                        child: _Dock(
+                          nodes: _dockNodes,
+                          onLaunch: _launchPackage,
+                        ),
+                      ),
+                    ),
+                    _Panel(
+                      visible: _mode != _Mode.clean,
+                      homeNode: _panelHomeNode,
+                      onHome: _closeAll,
+                      onCategory: _openMenu,
+                    ),
+                    _CategoryMenu(
+                      visible: _mode == _Mode.menu,
+                      title: _menuTitle(_menuCategory),
+                      apps: _appsForCategory(_menuCategory),
+                      firstNode: _menuFirstNode,
+                      onLaunch: (app) {
+                        _launch(app);
+                        _closeAll();
+                      },
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  List<App> _filterApps(List<App> apps) {
-    if (_selected == 4) return const [];
-    final category = _kCategories[_selected];
-    final visible = apps.where((app) => !app.hidden).toList();
-    if (category.packages == null) return visible;
-    final wanted = category.packages!;
-    final byPackage = visible.where((app) => wanted.contains(app.packageName)).toList();
-    if (byPackage.isNotEmpty) return byPackage;
-    // Fallback by name for vendors that ship different package ids.
-    return visible.where((app) => category.matchesName(app.name)).toList();
-  }
-}
-
-const List<_CategorySpec> _kCategories = [
-  _CategorySpec(
-    title: 'Видео и Кино',
-    icon: Icons.movie_outlined,
-    packages: {
-      'com.yandex.tv.ytplayer',
-      'free.zona',
-      'io.hittv.android',
-      'com.lazycatsoftware.lmd',
-      'com.vk.tv',
-      'ru.pro100tehnika.pro100tv',
-      'com.yandex.tv.videoplayer',
-    },
-    nameHints: ['youtube', 'zona', 'hittv', 'lazy', 'lmd', 'vk видео', 'pro100', 'видео', 'кино'],
-  ),
-  _CategorySpec(
-    title: 'Инструменты и VPN',
-    icon: Icons.vpn_key_outlined,
-    packages: {
-      'com.free.vpn.planet.tv',
-      'com.surfshark.vpnclient.android',
-      'com.v2ray.ang',
-      'net.openvpn.openvpn',
-      'online.vpnnaruzhu.client.android',
-      'com.alphainventor.filemanager',
-    },
-    nameHints: ['vpn', 'surfshark', 'v2ray', 'openvpn', 'планет', 'planet', 'файл', 'file', 'naruzhu'],
-  ),
-  _CategorySpec(
-    title: 'Настройки и Система',
-    icon: Icons.settings_outlined,
-    packages: {
-      'com.com.android.tv.settings',
-      'com.android.tv.settings',
-      'com.yandex.tv.settings',
-      'com.android.wallpaperpicker',
-      'ru.yandex.androidkeyboard.tv',
-    },
-    nameHints: ['настройк', 'settings', 'wi-fi', 'wifi', 'клавиатур', 'keyboard', 'обои', 'wallpaper'],
-  ),
-  _CategorySpec(
-    title: 'Все приложения',
-    icon: Icons.apps,
-    packages: null,
-    nameHints: [],
-  ),
-  _CategorySpec(
-    title: 'Входы',
-    icon: Icons.input,
-    packages: null,
-    nameHints: [],
-  ),
-];
-
-class _CategorySpec {
-  const _CategorySpec({
-    required this.title,
-    required this.icon,
-    required this.packages,
-    required this.nameHints,
-  });
-
-  final String title;
-  final IconData icon;
-  final Set<String>? packages;
-  final List<String> nameHints;
-
-  bool matchesName(String name) {
-    final lower = name.toLowerCase();
-    return nameHints.any(lower.contains);
-  }
-}
-
-class _Sidebar extends StatelessWidget {
-  const _Sidebar({required this.selected, required this.onSelect});
-
-  final int selected;
-  final ValueChanged<int> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 108,
-      color: Colors.black.withOpacity(0.22),
-      padding: const EdgeInsets.symmetric(vertical: 18),
-      child: Column(
-        children: [
-          for (var i = 0; i < _kCategories.length; i++)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: _RailButton(
-                icon: _kCategories[i].icon,
-                label: _kCategories[i].title,
-                selected: selected == i,
-                autofocus: i == 0,
-                onActivate: () => onSelect(i),
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-class _RailButton extends StatefulWidget {
-  const _RailButton({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onActivate,
-    this.autofocus = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final VoidCallback onActivate;
-  final bool autofocus;
-
-  @override
-  State<_RailButton> createState() => _RailButtonState();
-}
-
-class _RailButtonState extends State<_RailButton> {
-  bool _focused = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final highlight = _focused || widget.selected;
-    return FocusableActionDetector(
-      autofocus: widget.autofocus,
-      onShowFocusHighlight: (value) => setState(() => _focused = value),
-      shortcuts: const <ShortcutActivator, Intent>{
-        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-      },
-      actions: <Type, Action<Intent>>{
-        ActivateIntent: CallbackAction<ActivateIntent>(
-          onInvoke: (_) {
-            widget.onActivate();
-            return null;
-          },
+            AnimatedOpacity(
+              duration: const Duration(milliseconds: 700),
+              opacity: _idle ? 1 : 0,
+              child: IgnorePointer(
+                ignoring: !_idle,
+                child: _IdleScreen(now: _now),
+              ),
+            ),
+          ],
         ),
-      },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            width: 58,
-            height: 58,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: highlight ? const Color(0x33FFB84D) : Colors.black.withOpacity(0.35),
-              border: Border.all(
-                color: highlight ? const Color(0xFFFFB84D) : Colors.white24,
-                width: highlight ? 2 : 1,
-              ),
-              boxShadow: highlight
-                  ? [const BoxShadow(color: Color(0x66FFB84D), blurRadius: 18)]
-                  : null,
-            ),
-            child: Icon(widget.icon, color: Colors.white, size: 27),
-          ),
-          const SizedBox(height: 4),
-          SizedBox(
-            height: 24,
-            width: 104,
-            child: Text(
-              widget.label,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: highlight ? const Color(0xFFFFD79A) : Colors.white70,
-                fontSize: 9.5,
-                height: 1.15,
-              ),
-            ),
-          ),
-        ],
+      ),
+    );
+  }
+
+  String _menuTitle(int category) {
+    switch (category) {
+      case 0:
+        return 'Инструменты';
+      case 1:
+        return 'Настройки';
+      default:
+        return 'Все приложения';
+    }
+  }
+}
+
+class _AnimatedWallpaper extends StatefulWidget {
+  const _AnimatedWallpaper();
+
+  @override
+  State<_AnimatedWallpaper> createState() => _AnimatedWallpaperState();
+}
+
+class _AnimatedWallpaperState extends State<_AnimatedWallpaper> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      duration: const Duration(seconds: 50),
+      lowerBound: 1.0,
+      upperBound: 1.07,
+      vsync: this,
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRect(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) => Transform.scale(
+          scale: _controller.value,
+          child: child,
+        ),
+        child: Image.asset(
+          'assets/wallpaper.jpg',
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.high,
+        ),
       ),
     );
   }
 }
 
-class _TopBar extends StatelessWidget {
-  const _TopBar({required this.now});
+class _Glass extends StatelessWidget {
+  const _Glass({
+    required this.child,
+    this.borderRadius = 24,
+    this.blur = 26,
+    this.opacity = 0.10,
+    this.padding = const EdgeInsets.all(14),
+  });
+
+  final Widget child;
+  final double borderRadius;
+  final double blur;
+  final double opacity;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(borderRadius),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Colors.white.withOpacity(opacity), Colors.white.withOpacity(opacity * 0.35)],
+            ),
+            border: Border.all(color: Colors.white.withOpacity(0.16), width: 1),
+          ),
+          child: Padding(padding: padding, child: child),
+        ),
+      ),
+    );
+  }
+}
+
+class _ClockCluster extends StatelessWidget {
+  const _ClockCluster({required this.now, required this.weather, required this.loading});
 
   final DateTime now;
+  final _Weather? weather;
+  final bool loading;
 
   @override
   Widget build(BuildContext context) {
     final time =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    return Row(
-      children: [
-        const Text(
-          'Дом',
-          style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w600),
+    return Align(
+      alignment: Alignment.topRight,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 26, right: 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              time,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 52,
+                fontWeight: FontWeight.w200,
+                letterSpacing: 1.2,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              _formatDate(now),
+              style: TextStyle(color: Colors.white.withOpacity(0.72), fontSize: 14),
+            ),
+            const SizedBox(height: 14),
+            _WeatherPill(weather: weather, loading: loading),
+          ],
         ),
-        const Spacer(),
-        const Icon(Icons.wifi, color: Colors.white70, size: 18),
-        const SizedBox(width: 8),
-        const Icon(Icons.settings_outlined, color: Colors.white70, size: 18),
-        const SizedBox(width: 16),
-        Text(
-          time,
-          style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w500),
-        ),
-      ],
+      ),
     );
+  }
+
+  static String _formatDate(DateTime date) {
+    const weekdays = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+    const months = [
+      'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+      'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
+    ];
+    return '${weekdays[date.weekday - 1]}, ${date.day} ${months[date.month - 1]}';
   }
 }
 
-class _WeatherCard extends StatelessWidget {
-  const _WeatherCard({required this.weather, required this.loading, required this.onRetry});
+class _WeatherPill extends StatelessWidget {
+  const _WeatherPill({required this.weather, required this.loading});
 
   final _Weather? weather;
   final bool loading;
-  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
     final weather = this.weather;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        width: 600,
-        height: 152,
-        padding: const EdgeInsets.fromLTRB(20, 14, 16, 14),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xE61B2430), Color(0xE60C1118)],
-          ),
-          border: Border.all(color: Colors.white12),
-          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 10))],
-        ),
-        child: weather == null
-            ? _placeholder()
-            : _content(weather),
-      ),
-    );
-  }
-
-  Widget _placeholder() {
-    return Row(
-      children: [
-        Icon(
-          loading ? Icons.cloud_sync_outlined : Icons.cloud_off,
-          color: loading ? const Color(0xFFFFC46B) : Colors.white38,
-          size: 38,
-        ),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                _kPlaceName,
-                style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                loading ? 'Погода загружается...' : 'Нет данных о погоде (проверьте интернет)',
-                style: const TextStyle(color: Colors.white60, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-        if (!loading)
-          IconButton(
-            focusColor: const Color(0x33FFB84D),
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh, color: Colors.white70),
-            tooltip: 'Обновить',
-          ),
-      ],
-    );
-  }
-
-  Widget _content(_Weather weather) {
-    return Row(
-      children: [
-        Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(weather.currentEmoji, style: const TextStyle(fontSize: 40)),
-            const SizedBox(height: 2),
-            Text(
-              weather.description,
-              style: const TextStyle(color: Colors.white70, fontSize: 11),
-            ),
-          ],
-        ),
-        const SizedBox(width: 16),
-        Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _kPlaceName,
-                style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'ощущается ${weather.apparent}  ·  ветер ${weather.wind} м/с  ·  влажн. ${weather.humidity}%',
-                style: const TextStyle(color: Colors.white60, fontSize: 11.5),
-              ),
-            ],
-          ),
-        ),
-        Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(
-              weather.temperature,
-              style: const TextStyle(color: Colors.white, fontSize: 40, fontWeight: FontWeight.w300),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              'сейчас',
-              style: const TextStyle(color: Colors.white38, fontSize: 10),
-            ),
-          ],
-        ),
-        const SizedBox(width: 16),
-        Container(width: 1, height: 96, color: Colors.white12),
-        const SizedBox(width: 12),
-        Row(
-          children: [
-            for (var i = 0; i < weather.days.length; i++)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 5),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      weather.days[i].label,
-                      style: const TextStyle(color: Colors.white54, fontSize: 10),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(weather.days[i].emoji, style: const TextStyle(fontSize: 16)),
-                    const SizedBox(height: 2),
-                    Text(
-                      weather.days[i].max,
-                      style: const TextStyle(color: Colors.white, fontSize: 11),
-                    ),
-                    Text(
-                      weather.days[i].min,
-                      style: const TextStyle(color: Colors.white38, fontSize: 10),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _Content extends StatelessWidget {
-  const _Content({required this.apps, required this.emptyHint, required this.onLaunch});
-
-  final List<App> apps;
-  final String emptyHint;
-  final ValueChanged<App> onLaunch;
-
-  @override
-  Widget build(BuildContext context) {
-    if (apps.isEmpty) {
-      return Container(
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          color: Colors.black.withOpacity(0.25),
-          border: Border.all(color: Colors.white12),
-        ),
-        child: Text(emptyHint, style: const TextStyle(color: Colors.white54, fontSize: 14)),
-      );
-    }
-    return GridView.builder(
-      padding: EdgeInsets.zero,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 4,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 1.75,
-      ),
-      itemCount: apps.length,
-      itemBuilder: (context, index) => _AppTile(
-        key: ValueKey<String>(apps[index].packageName),
-        app: apps[index],
-        onActivate: () => onLaunch(apps[index]),
-      ),
-    );
-  }
-}
-
-class _AppTile extends StatefulWidget {
-  const _AppTile({required this.app, required this.onActivate});
-
-  final App app;
-  final VoidCallback onActivate;
-
-  @override
-  State<_AppTile> createState() => _AppTileState();
-}
-
-class _AppTileState extends State<_AppTile> {
-  bool _focused = false;
-  late Future<Uint8List?> _icon;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadIcon();
-  }
-
-  @override
-  void didUpdateWidget(covariant _AppTile oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.app.packageName != widget.app.packageName) {
-      _loadIcon();
-    }
-  }
-
-  void _loadIcon() {
-    _icon = Provider.of<AppsService>(context, listen: false)
-        .getAppIcon(widget.app.packageName)
-        .then<Uint8List?>((bytes) => bytes, onError: (_, __) => null);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FocusableActionDetector(
-      onShowFocusHighlight: (value) => setState(() => _focused = value),
-      shortcuts: const <ShortcutActivator, Intent>{
-        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-      },
-      actions: <Type, Action<Intent>>{
-        ActivateIntent: CallbackAction<ActivateIntent>(
-          onInvoke: (_) {
-            widget.onActivate();
-            return null;
-          },
-        ),
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          color: Colors.black.withOpacity(_focused ? 0.55 : 0.38),
-          border: Border.all(
-            color: _focused ? const Color(0xFFFFB84D) : Colors.white24,
-            width: _focused ? 2 : 1,
-          ),
-          boxShadow: _focused
-              ? [const BoxShadow(color: Color(0x66FFB84D), blurRadius: 20)]
-              : null,
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 42,
-              height: 42,
-              child: FutureBuilder<Uint8List?>(
-                future: _icon,
-                builder: (context, snapshot) {
-                  final bytes = snapshot.data;
-                  if (bytes != null && bytes.isNotEmpty) {
-                    return Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true);
-                  }
-                  return const Icon(Icons.apps, color: Colors.white54, size: 30);
-                },
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                widget.app.name,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-              ),
-            ),
-          ],
+    final text = weather == null
+        ? (loading ? 'погода загружается…' : 'погода недоступна')
+        : '${weather.currentEmoji}  ${weather.temperature}   $_kPlaceName';
+    return _Glass(
+      borderRadius: 18,
+      blur: 18,
+      opacity: 0.10,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: Colors.white.withOpacity(0.92),
+          fontSize: 15,
+          fontWeight: FontWeight.w400,
         ),
       ),
     );
@@ -662,39 +467,28 @@ class _AppTileState extends State<_AppTile> {
 }
 
 class _Dock extends StatelessWidget {
-  const _Dock({required this.onLaunchPackage});
+  const _Dock({required this.nodes, required this.onLaunch});
 
-  final ValueChanged<String> onLaunchPackage;
-
-  static const _apps = <(String, String, IconData, Color)>[
-    ('com.yandex.tv.ytplayer', 'YouTube', Icons.play_circle_fill, Color(0xFFE53935)),
-    ('free.zona', 'FreeZona', Icons.live_tv, Color(0xFF2E9BD6)),
-    ('com.lazycatsoftware.lmd', 'LM Deluxe', Icons.movie_filter, Color(0xFF2FA65A)),
-    ('com.vk.tv', 'VK Видео', Icons.videocam, Color(0xFF2787F5)),
-  ];
+  final List<FocusNode> nodes;
+  final ValueChanged<String> onLaunch;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 102,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        color: Colors.black.withOpacity(0.34),
-        border: Border.all(color: Colors.white12),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    return _Glass(
+      borderRadius: 30,
+      blur: 30,
+      opacity: 0.10,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          for (final app in _apps)
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 5),
-                child: _DockTile(
-                  label: app.$2,
-                  icon: app.$3,
-                  accent: app.$4,
-                  onActivate: () => onLaunchPackage(app.$1),
-                ),
+          for (var i = 0; i < _kDockApps.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7),
+              child: _DockTile(
+                app: _kDockApps[i],
+                focusNode: nodes[i],
+                onActivate: () => onLaunch(_kDockApps[i].packageName),
               ),
             ),
         ],
@@ -704,16 +498,10 @@ class _Dock extends StatelessWidget {
 }
 
 class _DockTile extends StatefulWidget {
-  const _DockTile({
-    required this.label,
-    required this.icon,
-    required this.accent,
-    required this.onActivate,
-  });
+  const _DockTile({required this.app, required this.focusNode, required this.onActivate});
 
-  final String label;
-  final IconData icon;
-  final Color accent;
+  final _DockApp app;
+  final FocusNode focusNode;
   final VoidCallback onActivate;
 
   @override
@@ -722,10 +510,171 @@ class _DockTile extends StatefulWidget {
 
 class _DockTileState extends State<_DockTile> {
   bool _focused = false;
+  Uint8List? _iconBytes;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.focusNode.addListener(_onFocus);
+    Provider.of<AppsService>(context, listen: false)
+        .getAppIcon(widget.app.packageName)
+        .then((bytes) {
+      if (mounted) setState(() => _iconBytes = bytes);
+    }, onError: (_) {});
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onFocus);
+    super.dispose();
+  }
+
+  void _onFocus() {
+    if (mounted) setState(() => _focused = widget.focusNode.hasFocus);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = widget.app.color;
+    return FocusableActionDetector(
+      focusNode: widget.focusNode,
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            widget.onActivate();
+            return null;
+          },
+        ),
+      },
+      child: AnimatedScale(
+        scale: _focused ? 1.06 : 1.0,
+        duration: const Duration(milliseconds: 140),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          width: 132,
+          height: 96,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            color: Colors.white.withOpacity(_focused ? 0.16 : 0.06),
+            border: Border.all(
+              color: _focused ? accent.withOpacity(0.95) : Colors.white.withOpacity(0.12),
+              width: _focused ? 2 : 1,
+            ),
+            boxShadow: _focused
+                ? [
+                    BoxShadow(color: accent.withOpacity(0.65), blurRadius: 26, spreadRadius: 2),
+                  ]
+                : null,
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: _iconBytes != null && _iconBytes!.isNotEmpty
+                    ? Image.memory(_iconBytes!, fit: BoxFit.contain)
+                    : Icon(widget.app.icon, color: accent, size: 34),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                widget.app.label,
+                style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Panel extends StatelessWidget {
+  const _Panel({
+    required this.visible,
+    required this.homeNode,
+    required this.onHome,
+    required this.onCategory,
+  });
+
+  final bool visible;
+  final FocusNode homeNode;
+  final VoidCallback onHome;
+  final ValueChanged<int> onCategory;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSlide(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      offset: visible ? Offset.zero : const Offset(-1.3, 0),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 14, top: 24, bottom: 24),
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: _Glass(
+              borderRadius: 26,
+              blur: 28,
+              opacity: 0.10,
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+              child: SizedBox(
+                width: 176,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _PanelItem(
+                      icon: Icons.home_rounded,
+                      label: 'Домик',
+                      focusNode: homeNode,
+                      onActivate: onHome,
+                    ),
+                    const SizedBox(height: 8),
+                    Container(height: 1, color: Colors.white.withOpacity(0.12)),
+                    const SizedBox(height: 8),
+                    _PanelItem(icon: Icons.build_outlined, label: 'Инструменты', onActivate: () => onCategory(0)),
+                    _PanelItem(icon: Icons.settings_outlined, label: 'Настройки', onActivate: () => onCategory(1)),
+                    _PanelItem(icon: Icons.apps, label: 'Все приложения', onActivate: () => onCategory(2)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PanelItem extends StatefulWidget {
+  const _PanelItem({
+    required this.icon,
+    required this.label,
+    required this.onActivate,
+    this.focusNode,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onActivate;
+  final FocusNode? focusNode;
+
+  @override
+  State<_PanelItem> createState() => _PanelItemState();
+}
+
+class _PanelItemState extends State<_PanelItem> {
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
     return FocusableActionDetector(
+      focusNode: widget.focusNode,
       onShowFocusHighlight: (value) => setState(() => _focused = value),
       shortcuts: const <ShortcutActivator, Intent>{
         SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
@@ -740,34 +689,264 @@ class _DockTileState extends State<_DockTile> {
         ),
       },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: const Duration(milliseconds: 130),
+        margin: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
-          gradient: LinearGradient(
-            colors: [
-              widget.accent.withOpacity(_focused ? 0.6 : 0.28),
-              Colors.black.withOpacity(0.5),
-            ],
-          ),
+          color: _focused ? Colors.white.withOpacity(0.16) : Colors.transparent,
           border: Border.all(
-            color: _focused ? Colors.white : Colors.white24,
-            width: _focused ? 2 : 1,
+            color: _focused ? const Color(_kAccent).withOpacity(0.9) : Colors.transparent,
+            width: _focused ? 1.5 : 1,
           ),
           boxShadow: _focused
-              ? [BoxShadow(color: widget.accent.withOpacity(0.55), blurRadius: 22)]
+              ? [BoxShadow(color: const Color(_kAccent).withOpacity(0.4), blurRadius: 18)]
               : null,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Row(
           children: [
-            Icon(widget.icon, color: Colors.white, size: 24),
-            const SizedBox(width: 8),
+            Icon(widget.icon, color: _focused ? const Color(_kAccent) : Colors.white70, size: 22),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
                 widget.label,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  color: _focused ? Colors.white : Colors.white.withOpacity(0.85),
+                  fontSize: 13.5,
+                  fontWeight: _focused ? FontWeight.w600 : FontWeight.w400,
+                ),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CategoryMenu extends StatelessWidget {
+  const _CategoryMenu({
+    required this.visible,
+    required this.title,
+    required this.apps,
+    required this.firstNode,
+    required this.onLaunch,
+  });
+
+  final bool visible;
+  final String title;
+  final List<App> apps;
+  final FocusNode firstNode;
+  final ValueChanged<App> onLaunch;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      ignoring: !visible,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 220),
+        opacity: visible ? 1 : 0,
+        child: ColoredBox(
+          color: Colors.black.withOpacity(0.35),
+          child: Center(
+            child: _Glass(
+              borderRadius: 30,
+              blur: 30,
+              opacity: 0.12,
+              padding: const EdgeInsets.all(22),
+              child: SizedBox(
+                width: 860,
+                height: 470,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 14),
+                    Expanded(
+                      child: apps.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'Приложения не найдены',
+                                style: TextStyle(color: Colors.white54, fontSize: 15),
+                              ),
+                            )
+                          : GridView.builder(
+                              padding: EdgeInsets.zero,
+                              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 3,
+                                mainAxisSpacing: 12,
+                                crossAxisSpacing: 12,
+                                childAspectRatio: 2.4,
+                              ),
+                              itemCount: apps.length,
+                              itemBuilder: (context, index) => _MenuAppTile(
+                                key: ValueKey<String>(apps[index].packageName),
+                                app: apps[index],
+                                focusNode: index == 0 ? firstNode : null,
+                                onActivate: () => onLaunch(apps[index]),
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuAppTile extends StatefulWidget {
+  const _MenuAppTile({
+    required this.app,
+    required this.onActivate,
+    this.focusNode,
+    super.key,
+  });
+
+  final App app;
+  final VoidCallback onActivate;
+  final FocusNode? focusNode;
+
+  @override
+  State<_MenuAppTile> createState() => _MenuAppTileState();
+}
+
+class _MenuAppTileState extends State<_MenuAppTile> {
+  bool _focused = false;
+  Uint8List? _iconBytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MenuAppTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.app.packageName != widget.app.packageName) _load();
+  }
+
+  void _load() {
+    Provider.of<AppsService>(context, listen: false).getAppIcon(widget.app.packageName).then((bytes) {
+      if (mounted) setState(() => _iconBytes = bytes);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = _colorFor(widget.app.name);
+    return FocusableActionDetector(
+      focusNode: widget.focusNode,
+      onShowFocusHighlight: (value) => setState(() => _focused = value),
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+      },
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            widget.onActivate();
+            return null;
+          },
+        ),
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 130),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          color: Colors.white.withOpacity(_focused ? 0.16 : 0.05),
+          border: Border.all(
+            color: _focused ? accent : Colors.white.withOpacity(0.10),
+            width: _focused ? 2 : 1,
+          ),
+          boxShadow: _focused
+              ? [BoxShadow(color: accent.withOpacity(0.55), blurRadius: 24, spreadRadius: 1)]
+              : null,
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 40,
+              height: 40,
+              child: _iconBytes != null && _iconBytes!.isNotEmpty
+                  ? Image.memory(_iconBytes!, fit: BoxFit.contain)
+                  : const Icon(Icons.apps, color: Colors.white54, size: 30),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                widget.app.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static Color _colorFor(String name) {
+    const palette = [
+      Color(0xFFFF5A5A),
+      Color(0xFF4DB6FF),
+      Color(0xFF7BD88F),
+      Color(0xFFFFB84D),
+      Color(0xFFB388FF),
+      Color(0xFF4DD0E1),
+    ];
+    var hash = 0;
+    for (final code in name.codeUnits) {
+      hash = (hash * 31 + code) & 0x7fffffff;
+    }
+    return palette[hash % palette.length];
+  }
+}
+
+class _IdleScreen extends StatelessWidget {
+  const _IdleScreen({required this.now});
+
+  final DateTime now;
+
+  @override
+  Widget build(BuildContext context) {
+    final time =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.black.withOpacity(0.12), Colors.black.withOpacity(0.42)],
+        ),
+      ),
+      child: Align(
+        alignment: const Alignment(0, -0.18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              time,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 116,
+                fontWeight: FontWeight.w200,
+                letterSpacing: 2,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _ClockCluster._formatDate(now),
+              style: TextStyle(color: Colors.white.withOpacity(0.7), fontSize: 18),
             ),
           ],
         ),
@@ -779,23 +958,13 @@ class _DockTileState extends State<_DockTile> {
 class _Weather {
   const _Weather({
     required this.temperature,
-    required this.apparent,
-    required this.wind,
-    required this.humidity,
-    required this.code,
     required this.description,
     required this.currentEmoji,
-    required this.days,
   });
 
   final String temperature;
-  final String apparent;
-  final String wind;
-  final int humidity;
-  final int code;
   final String description;
   final String currentEmoji;
-  final List<_WeatherDay> days;
 
   static Future<_Weather?> fetch() async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
@@ -803,9 +972,8 @@ class _Weather {
       final uri = Uri.parse(
         'https://api.open-meteo.com/v1/forecast'
         '?latitude=$_kLatitude&longitude=$_kLongitude'
-        '&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m'
-        '&daily=weather_code,temperature_2m_max,temperature_2m_min'
-        '&timezone=Asia%2FIrkutsk&forecast_days=5',
+        '&current=temperature_2m,weather_code,apparent_temperature,wind_speed_10m,relative_humidity_2m'
+        '&timezone=Asia%2FIrkutsk&forecast_days=1',
       );
       final request = await client.getUrl(uri);
       final response = await request.close();
@@ -813,33 +981,12 @@ class _Weather {
       final body = await response.transform(utf8.decoder).join();
       final json = jsonDecode(body) as Map<String, dynamic>;
       final current = json['current'] as Map<String, dynamic>;
-      final daily = json['daily'] as Map<String, dynamic>;
-      final days = <_WeatherDay>[];
-      final labels = <String>['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-      final times = (daily['time'] as List<dynamic>).cast<String>();
-      final codes = (daily['weather_code'] as List<dynamic>).cast<num>();
-      final maxes = (daily['temperature_2m_max'] as List<dynamic>).cast<num>();
-      final mins = (daily['temperature_2m_min'] as List<dynamic>).cast<num>();
-      for (var i = 0; i < times.length; i++) {
-        final date = DateTime.tryParse(times[i]);
-        final label = date == null ? '--' : labels[(date.weekday - 1) % 7];
-        days.add(_WeatherDay(
-          label: label,
-          emoji: _emoji(codes[i].toInt()),
-          max: _degrees(maxes[i].toInt()),
-          min: _degrees(mins[i].toInt()),
-        ));
-      }
       final code = (current['weather_code'] as num).toInt();
+      final temp = (current['temperature_2m'] as num).round();
       return _Weather(
-        temperature: _degrees((current['temperature_2m'] as num).toInt()),
-        apparent: _degrees((current['apparent_temperature'] as num).toInt()),
-        wind: ((current['wind_speed_10m'] as num).round()).toString(),
-        humidity: (current['relative_humidity_2m'] as num).round(),
-        code: code,
+        temperature: temp > 0 ? '+$temp°' : '$temp°',
         description: _description(code),
         currentEmoji: _emoji(code),
-        days: days,
       );
     } catch (_) {
       return null;
@@ -847,8 +994,6 @@ class _Weather {
       client.close(force: true);
     }
   }
-
-  static String _degrees(int value) => value > 0 ? '+$value°' : '$value°';
 
   static String _emoji(int code) {
     if (code == 0) return '☀️';
@@ -878,13 +1023,4 @@ class _Weather {
     if (code >= 95) return 'гроза';
     return 'погода';
   }
-}
-
-class _WeatherDay {
-  const _WeatherDay({required this.label, required this.emoji, required this.max, required this.min});
-
-  final String label;
-  final String emoji;
-  final String max;
-  final String min;
 }

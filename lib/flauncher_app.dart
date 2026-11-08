@@ -97,16 +97,7 @@ class FLauncherApp extends StatelessWidget
           selectionHandleColor: _swatch[200],
         ),
       ),
-      home: Builder(
-        builder: (context) => PopScope(
-          canPop: false,
-          child: const DesignHome(),
-          onPopInvoked: (didPop) {
-            LauncherState launcherState = context.read<LauncherState>();
-            launcherState.handleBackNavigation(context);
-          }
-        )
-      ),
+      home: const DesignHome(),
     );
   }
 }
