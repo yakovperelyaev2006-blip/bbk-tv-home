@@ -303,6 +303,7 @@ class _DesignHomeState extends State<DesignHome> {
                                   loading: _weatherLoading,
                                   focusNode: _weatherNode,
                                   onActivate: _openDetails,
+                                  onDown: () => _dockNodes[0].requestFocus(),
                                 ),
                               ),
                             ),
@@ -310,7 +311,7 @@ class _DesignHomeState extends State<DesignHome> {
                               alignment: Alignment.bottomCenter,
                               child: Padding(
                                 padding: const EdgeInsets.only(bottom: 22),
-                                child: _Dock(nodes: _dockNodes, onLaunch: _launchPackage),
+                                child: _Dock(nodes: _dockNodes, weatherNode: _weatherNode, onLaunch: _launchPackage),
                               ),
                             ),
                           ],
@@ -546,12 +547,14 @@ class _WeatherWidget extends StatefulWidget {
     required this.loading,
     required this.focusNode,
     required this.onActivate,
+    required this.onDown,
   });
 
   final _Weather? weather;
   final bool loading;
   final FocusNode focusNode;
   final VoidCallback onActivate;
+  final VoidCallback onDown;
 
   @override
   State<_WeatherWidget> createState() => _WeatherWidgetState();
@@ -579,7 +582,17 @@ class _WeatherWidgetState extends State<_WeatherWidget> {
   @override
   Widget build(BuildContext context) {
     final weather = widget.weather;
-    return FocusableActionDetector(
+    return Focus(
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent || event is KeyRepeatEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+            widget.onDown();
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: FocusableActionDetector(
       focusNode: widget.focusNode,
       shortcuts: const <ShortcutActivator, Intent>{
         SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
@@ -619,6 +632,7 @@ class _WeatherWidgetState extends State<_WeatherWidget> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -703,9 +717,10 @@ class _WeatherWidgetState extends State<_WeatherWidget> {
 }
 
 class _Dock extends StatelessWidget {
-  const _Dock({required this.nodes, required this.onLaunch});
+  const _Dock({required this.nodes, required this.weatherNode, required this.onLaunch});
 
   final List<FocusNode> nodes;
+  final FocusNode weatherNode;
   final ValueChanged<String> onLaunch;
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
@@ -727,6 +742,10 @@ class _Dock extends StatelessWidget {
       }
       // On the first tile let the root handler open the side panel.
       return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      weatherNode.requestFocus();
+      return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
